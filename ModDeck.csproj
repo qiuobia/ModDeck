@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Version>1.2.0</Version>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <DebugType>none</DebugType>
+    <GameBin Condition="'$(GameBin)'=='' and '$(COSMOTEER_BIN)'!=''">$(COSMOTEER_BIN)</GameBin>
+    <GameBin Condition="'$(GameBin)'==''">$(MSBuildThisFileDirectory)..\..\Bin</GameBin>
+    <LoaderDir Condition="'$(LoaderDir)'=='' and '$(COSMOTEER_LOADER_DIR)'!=''">$(COSMOTEER_LOADER_DIR)</LoaderDir>
+    <LoaderDir Condition="'$(LoaderDir)'==''">$(MSBuildThisFileDirectory)..\..\..\..\workshop\content\799600\3577650065</LoaderDir>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="src\**\*.cs" />
+    <EmbeddedResource Include="ux\ImportLocal.png" LogicalName="ModDeck.ImportLocal.png" />
+    <EmbeddedResource Include="src\Localization\*.json" LogicalName="ModDeck.Localization.%(Filename)%(Extension)" />
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
+    <PackageReference Include="Krafs.Publicizer" Version="2.2.1" PrivateAssets="all" />
+    <Publicize Include="Cosmoteer" />
+    <Reference Include="Cosmoteer" HintPath="$(GameBin)\Cosmoteer.dll" Private="false" />
+    <Reference Include="HalflingCore" HintPath="$(GameBin)\HalflingCore.dll" Private="false" />
+    <Reference Include="Steamworks.NET" HintPath="$(GameBin)\Steamworks.NET.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(LoaderDir)\0Harmony.dll" Private="false" />
+    <InternalsVisibleTo Include="ModDeck.Integration" />
+  </ItemGroup>
+</Project>

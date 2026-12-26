@@ -1,0 +1,348 @@
+using Cosmoteer;
+using Cosmoteer.Gui;
+using Halfling;
+using Halfling.Geometry;
+using Halfling.Gui;
+using Halfling.Gui.Dialogs;
+
+namespace ModDeck;
+
+internal sealed partial class DeckDialog
+{
+    private static async Task<bool> Ask(string message, string yes, string? no = null) =>
+        await TwoButtonDialog.Show(StringTools.EscapeForXml(message), StringTools.EscapeForXml(yes),
+            StringTools.EscapeForXml(no ?? L10n.T("ui.action.cancel"))) == TwoButtonDialog.DialogResponse.Option1;
+
+    private string? lastStatusHint, lastMoreHint, lastTrustHint, lastFinishHint;
+
+    private static void SetHintIfChanged(Widget widget, ref string? cached, string next)
+    {
+        if (string.Equals(cached, next, StringComparison.Ordinal)) return;
+        cached = next;
+        Hint(widget, next);
+    }
+
+    private void UpdateStatus()
+    {
+        var summary = deck.Summarize(trust, includeSkipped: false);
+        string nextStatus;
+        if (!summary.Save && !summary.Dirty)
+        {
+            nextStatus = L10n.T("ui.action.status.noChanges");
+        }
+        else
+        {
+            var changes = new List<string>(5);
+            if (summary.Added > 0) changes.Add(L10n.T("ui.action.status.enabled", summary.Added));
+            if (summary.Removed > 0) changes.Add(L10n.T("ui.action.status.disabled", summary.Removed));
+            if (summary.Edited > 0) changes.Add(L10n.P("ui.action.status.edited", summary.Edited, summary.Edited));
+            if (deck.Approved.Count > 0) changes.Add(L10n.T("ui.action.status.pendingTrust"));
+            if (summary.Automatic > 0) changes.Add(L10n.T("ui.action.status.autoTrust"));
+            nextStatus = changes.Count == 0 ? L10n.T("ui.action.status.noChanges") : string.Join("    ", changes) + "  ▴";
+        }
+        bool statusTextChanged = !string.Equals(status.Text, nextStatus, StringComparison.Ordinal);
+        if (statusTextChanged) status.Text = nextStatus;
+        status.SelfInputActive = summary.Save;
+        SetHintIfChanged(status, ref lastStatusHint, L10n.T("ui.action.status.hint"));
+        detailTitle.Text = summary.AutoTrust ? L10n.T("ui.action.details.autoTrust") : Apply.RestartPending ? L10n.T("ui.action.details.restartPending") : L10n.T("ui.action.details.title");
+        detailTitle.TextRenderer.Color = summary.AutoTrust ? WidgetRules.Instance.BadTextColor : profileTitle.TextRenderer.Color;
+        int issues = deck.Issues.Count + deck.Invalid.Count + (yamlDisconnected ? 1 : 0);
+        SetHintIfChanged(moreButton, ref lastMoreHint, issues == 0 ? L10n.T("ui.action.settings") : L10n.P("ui.action.settings.issues", issues, issues));
+        trustButton.Text = trust == null ? L10n.T("ui.action.trust.original") : L10n.T("ui.action.trust.all");
+        trustButton.SelfInputActive = true;
+        SetHintIfChanged(trustButton, ref lastTrustHint, L10n.T("ui.action.trust.hint"));
+        finishButton.Text = summary.Save ? L10n.T("ui.action.done") : L10n.T("ui.action.close");
+        SetHintIfChanged(finishButton, ref lastFinishHint, summary.Save && !summary.NeedsRestart ? L10n.T("ui.action.finish.liveHint") : L10n.T("ui.dialog.finishHint"));
+        discardButton.SelfInputActive = summary.Save;
+        resetButton.SelfInputActive = summary.Dirty;
+        if (statusTextChanged) LayoutListDocks(force: true);
+    }
+
+    private static Task Help() => OneButtonDialog.Show(StringTools.EscapeForXml(L10n.T("ui.action.help", FirstOpen.Message)), StringTools.EscapeForXml(L10n.T("ui.action.gotIt")));
+
+    private static string ShortText(string value, int length)
+    {
+        string line = value.Replace('\n', ' ').Replace('\r', ' ').Replace('\t', ' ');
+        if (line.Length <= length) return line;
+        int end = char.IsHighSurrogate(line[length - 1]) ? length - 1 : length;
+        return line[..end] + "…";
+    }
+
+    private ContextMenu? activeMenu;
+
+    private void ShowMenu(ContextMenu menu, Widget anchor, bool above = false, bool right = false, bool pageChange = false)
+    {
+        if (activeMenu is { } previous)
+        {
+            bool toggle = !pageChange && previous.RectController.SourceRectProvider == anchor;
+            previous.FocusController.RelinquishFocus();
+            if (toggle) return;
+        }
+
+        var source = above ? (right ? Corner.TopRight : Corner.TopLeft) : (right ? Corner.BottomRight : Corner.BottomLeft);
+        var target = above ? (right ? Corner.BottomRight : Corner.BottomLeft) : (right ? Corner.TopRight : Corner.TopLeft);
+        var position = menu.RectController;
+        position.SourceRectProvider = anchor;
+        position.PositionOffset = new Vector2(0, above ? -3 : 3);
+        position.RestrictAutoSizeBounds = true;
+        var screen = RootWidget.ScreenRect;
+        var rect = anchor.ScreenRect;
+        menu.AutoSize.MaxWidth = Math.Max(1, Math.Max(screen.Right - rect.Left, rect.Right - screen.Left) - 4);
+        menu.AutoSize.MaxHeight = Math.Max(1, Math.Max(screen.Bottom - rect.Bottom, rect.Top - screen.Top) - 6);
+
+        // A second press on the owner must reach its Clicked handler before defocus.
+        var focus = menu.FocusController;
+        focus.EnableClickOutsideToDefocus = false;
+        menu.AfterFrameInput += (_, _) =>
+        {
+            if (anchor.Root != this || !anchor.IsInputActive || (focus.MouseButton.WasPressed &&
+                !anchor.IsMouseOver && !menu.IsMouseOver && !menu.GetChainedWidgets(true).Any(w => w.IsMouseOver)))
+                focus.RelinquishFocus();
+        };
+        focus.Defocused += (_, _) => { if (activeMenu == menu) activeMenu = null; };
+        activeMenu = menu;
+        menu.ShowNear(this, rect, source, target);
+    }
+
+    private void PagedMenu(Widget anchor, int count, int start, Func<int, string> label, Action<int> pick,
+        bool pageChange = false)
+    {
+        if (count == 0) return;
+        var screen = RootWidget.ScreenRect;
+        var rect = anchor.ScreenRect;
+        float below = screen.Bottom - rect.Bottom, above = rect.Top - screen.Top;
+        bool upward = anchor == status || (below < Math.Min(count + 1, 14) * 40 && above > below);
+        int page = Math.Clamp((int)((upward ? above : below) / 40) - 2, 2, 12);
+        var menu = new ContextMenu();
+        void Go(int next) => Guard(() => PagedMenu(anchor, count, next, label, pick, pageChange: true));
+        if (start > 0) menu.AddItem(L10n.T("ui.action.page.previous"), null, (_, _) => Go(Math.Max(0, start - page)));
+        foreach (int i in Enumerable.Range(start, Math.Min(page, count - start)))
+        {
+            string text = label(i);
+            var item = menu.AddItem(ShortText(text, 46), null, (_, _) => Guard(() => pick(i)));
+            if (text.Length > 46) Hint(item, ShortText(text, 300));
+        }
+        if (start + page < count) menu.AddItem(L10n.T("ui.action.page.next", start + page, count), null,
+            (_, _) => Go(start + page));
+        ShowMenu(menu, anchor, above: upward, right: anchor != status, pageChange: pageChange);
+    }
+
+    private void ReviewChanges()
+    {
+        var changes = new List<(Mod Mod, OptionSpec? Spec, string Text)>();
+        foreach (var m in deck.All)
+        {
+            if (m.On != m.WasOn) changes.Add((m, null, m.On ? L10n.T("ui.action.enable") : L10n.T("ui.action.disable")));
+            if (!m.On) continue;
+            foreach (var spec in m.Specs.Where(s => m.Original[s.Key] != m.Values[s.Key]))
+                changes.Add((m, spec, $"{OptionLabel(m, spec)}    {ValueText(spec, m.Original[spec.Key])} → {ValueText(spec, m.Values[spec.Key])}"));
+            foreach (var lib in m.Libraries.Where(deck.Approved.Contains)) changes.Add((m, null, L10n.T("ui.action.review.pendingTrust", lib.Name)));
+        }
+        if (deck.AutoTrust && trust != null)
+            foreach (var (m, lib) in trust.Pending(deck)) changes.Add((m, null, L10n.T("ui.action.review.autoTrust", lib.Name)));
+        PagedMenu(status, changes.Count, 0, i => $"{ShortText(changes[i].Mod.DisplayName, 16)}  ·  {changes[i].Text}", i =>
+        {
+            var (m, spec, _) = changes[i];
+            var previous = selected;
+            selected = m;
+            if (spec != null) { m.ConfigExpanded = true; m.IntroExpanded = false; m.CollapsedGroups.Remove(OptionGroup(m, spec)); }
+            UpdateSelectionRows(previous, m);
+            DrawDetails(true);
+            if (spec == null || !optionRows.TryGetValue(spec.Key, out var row)) return;
+            void Reveal(object? sender, EventArgs e)
+            {
+                details.BeforeFrameDraw -= Reveal;
+                if (selected == m && optionRows.GetValueOrDefault(spec.Key) == row)
+                    details.ScrollBarController.ScrollTo(row.ScreenRect);
+            }
+            details.BeforeFrameDraw += Reveal;
+        });
+    }
+
+    private async Task SaveNew()
+    {
+        var name = await TwoButtonTextEntryDialog.Show(StringTools.EscapeForXml(L10n.T("ui.action.profile.savePrompt")), "", L10n.T("ui.action.save"), L10n.T("ui.action.cancel"), s => !string.IsNullOrWhiteSpace(s));
+        if (name == null) return;
+        var profile = deck.Snapshot(name.Trim());
+        deck.Store.Save(profile, false);
+        CatalogCache.Game.MarkUserDataDirty();
+        deck.Active = profile.Name;
+        deck.ReloadProfiles();
+        if (!VisibleProfiles().Any(p => p.Name == profile.Name)) profileSearch.Text = "";
+        DrawProfiles(true);
+        UpdateStatus();
+    }
+
+    private async Task Replace(Profile p)
+    {
+        if (!await Ask(L10n.T("ui.action.profile.replacePrompt", p.Name), L10n.T("ui.action.overwrite"))) return;
+        deck.Store.Save(deck.Snapshot(p.Name), true);
+        CatalogCache.Game.MarkUserDataDirty();
+        deck.ReloadProfiles();
+        DrawProfiles();
+        UpdateStatus();
+    }
+
+    private async Task Delete(Profile p)
+    {
+        if (!await Ask(L10n.T("ui.action.profile.deletePrompt", p.Name), L10n.T("ui.action.profile.moveToTrash"))) return;
+        deck.Store.Delete(p.Name);
+        CatalogCache.Game.MarkUserDataDirty();
+        deck.Active = null;
+        deck.ReloadProfiles();
+        DrawProfiles();
+        UpdateStatus();
+    }
+
+    private async Task ShowIssues()
+    {
+        var items = (yamlDisconnected ? [L10n.T("ui.dialog.yamlDisconnected", FirstOpen.ReturnItem)] : Array.Empty<string>())
+            .Concat(deck.Issues).Concat(deck.Invalid).Concat(deck.All.Where(m => m.On && !m.Compatible)
+                .Select(m => L10n.T("ui.action.issues.missingCompatibility", m.Name))).ToList();
+        try { Trust.CheckSelection(deck); deck.EnsureUniqueSelectedIds(); }
+        catch (Exception e) { items.Add(e.Message); }
+        if (items.Count == 0) items.Add(L10n.T("ui.action.issues.none"));
+        foreach (var page in items.Chunk(5))
+            await OneButtonDialog.Show(StringTools.EscapeForXml(string.Join("\n\n", page)), StringTools.EscapeForXml(L10n.T("ui.action.ok")));
+    }
+
+    private async Task<bool> Discard() => !deck.Dirty || await Ask(L10n.T("ui.action.discard.prompt"), L10n.T("ui.action.discard.confirm"), L10n.T("ui.action.continueEditing"));
+
+    private async Task DiscardAndClose()
+    {
+        if (!await Discard()) return;
+        App.Director.PopState(this);
+    }
+
+    private async Task Reload()
+    {
+        if (!await Discard()) return;
+        ShowLoadStatus(L10n.T("ui.dialog.loading"), spinning: true);
+        try { await LoadCatalog(token => CatalogCache.LoadGame(token, refresh: true), progressive: true); }
+        catch
+        {
+            spinnerActive = false;
+            loadSpinner = null;
+            DrawList();
+            throw;
+        }
+    }
+
+    private static async Task<bool> ConfirmAutoTrust()
+    {
+        string warning = L10n.T("ui.action.autoTrust.warning");
+        var dialog = new TwoButtonDialog(StringTools.EscapeForXml(warning),
+            StringTools.EscapeForXml(L10n.T("ui.action.autoTrust.confirm")),
+            StringTools.EscapeForXml(L10n.T("ui.action.autoTrust.keepOff")));
+        dialog.MessageLabel.TextRenderer.Color = WidgetRules.Instance.BadTextColor;
+        var confirm = dialog.Option1Button;
+        var plain = dialog.Option2Button;
+        confirm.StateNormalNineSlice.CopySettingsFrom(plain.StateNormalNineSlice);
+        confirm.StateHighlightedNineSlice.CopySettingsFrom(plain.StateHighlightedNineSlice);
+        confirm.StatePressedNineSlice.CopySettingsFrom(plain.StatePressedNineSlice);
+        confirm.StateDisabledNineSlice.CopySettingsFrom(plain.StateDisabledNineSlice);
+        ForEachTextState(confirm, renderer => renderer.Color = WidgetRules.Instance.BadTextColor);
+        confirm.Hotkey = null;
+        await App.Director.PushState(dialog);
+        return dialog.Response == TwoButtonDialog.DialogResponse.Option1;
+    }
+
+    private async Task ApproveAll()
+    {
+        if (trust == null) { await Finish(true); return; }
+        var pending = trust.Pending(deck).ToArray();
+        if (pending.Length == 0)
+        {
+            if (deck.Approved.Count == 0)
+                await OneButtonDialog.Show(StringTools.EscapeForXml(L10n.T("ui.action.trust.noPending")), StringTools.EscapeForXml(L10n.T("ui.action.gotIt")));
+            else if (await Ask(L10n.P("ui.action.trust.revokePrompt", deck.Approved.Count, deck.Approved.Count), L10n.T("ui.action.trust.revokeAll"), L10n.T("ui.action.keep")))
+            { deck.Approved.Clear(); DrawList(); DrawDetails(); UpdateStatus(); }
+            return;
+        }
+        await Approve(pending);
+    }
+
+    private async Task Approve((Mod Mod, Library Lib)[] requested)
+    {
+        if (trust == null || requested.Length == 0) return;
+        Trust.CheckSelection(deck);
+        int total = requested.Length, count = requested.Select(t => t.Mod).Distinct().Count();
+        int shown = 0;
+        string modsPart = L10n.P("ui.action.trust.modCount", count, count);
+        string dllsPart = L10n.P("ui.action.trust.dllCount", total, total);
+        foreach (var group in requested.Chunk(4))
+        {
+            shown += group.Length;
+            string names = string.Join("\n", group.Select(t => L10n.T("ui.action.trust.dllDetails", t.Mod.Name, t.Mod.Source, Path.GetRelativePath(t.Mod.Folder.ToString(), t.Lib.Path))));
+            string listed = L10n.P("ui.action.trust.listed", total, shown, total);
+            string prompt = L10n.T("ui.action.trust.confirmPrompt", modsPart, dllsPart, names, listed);
+            if (shown != total) { if (!await Ask(prompt, L10n.T("ui.action.nextPage"))) return; continue; }
+            prompt += L10n.T("ui.action.trust.saveHint");
+            string confirmLabel = total == 1 ? L10n.T("ui.action.trust.oneDll") : L10n.P("ui.action.trust.manyDlls", total, total);
+            var dialog = new TwoButtonDialog(StringTools.EscapeForXml(prompt), StringTools.EscapeForXml(confirmLabel), StringTools.EscapeForXml(L10n.T("ui.action.cancel")));
+            dialog.Option1Button.Hotkey = null;
+            await App.Director.PushState(dialog);
+            if (dialog.Response != TwoButtonDialog.DialogResponse.Option1) return;
+            trust.Stage(deck, requested);
+            DrawList();
+            DrawDetails();
+            UpdateStatus();
+        }
+    }
+
+    private async Task<bool> CheckVersions()
+    {
+        var incompatible = deck.All.Where(m => m.On && !m.WasOn && !m.Compatible).Select(m => m.Name).ToArray();
+        return incompatible.Length == 0 || await Ask(L10n.T("ui.action.compatibility.prompt", string.Join(L10n.T("ui.action.compatibility.separator"), incompatible)), L10n.T("ui.action.continue"));
+    }
+
+    private async Task Finish(bool original = false)
+    {
+        focusedInlineField?.FocusController.RelinquishFocus();
+        if (loading)
+        {
+            CloseWindow(original);
+            return;
+        }
+        var summary = deck.Summarize(trust);
+        if (summary.Save)
+        {
+            if (!await CheckVersions()) return;
+            bool restart = false;
+            if (summary.NeedsRestart)
+            {
+                string text = L10n.T("ui.action.finish.summary",
+                    L10n.P("ui.action.finish.enabledPart", summary.Added, summary.Added),
+                    L10n.P("ui.action.finish.disabledPart", summary.Removed, summary.Removed),
+                    L10n.P("ui.action.finish.editedPart", summary.Edited, summary.Edited));
+                if (deck.Approved.Count > 0) text += L10n.P("ui.action.finish.approved", deck.Approved.Count, deck.Approved.Count);
+                if (summary.Automatic > 0) text += L10n.P("ui.action.finish.autoTrust", summary.Automatic, summary.Automatic);
+                if (summary.Skipped > 0) text += L10n.P("ui.action.finish.skipped", summary.Skipped, summary.Skipped);
+                string later = original ? L10n.T("ui.action.finish.saveStock") : L10n.T("ui.action.finish.saveLater");
+                var decision = await ThreeButtonDialog.Show(
+                    StringTools.EscapeForXml(L10n.T("ui.action.finish.confirm", text)),
+                    StringTools.EscapeForXml(L10n.T("ui.action.finish.saveRestart")),
+                    StringTools.EscapeForXml(later),
+                    StringTools.EscapeForXml(L10n.T("ui.action.continueEditing")));
+                if (decision is not (ThreeButtonDialog.DialogResponse.Option1 or ThreeButtonDialog.DialogResponse.Option2)) return;
+                restart = decision == ThreeButtonDialog.DialogResponse.Option1;
+            }
+            Apply.Game(deck, trust, restart);
+            if (restart) return;
+        }
+        CloseWindow(original);
+    }
+
+    private void CloseWindow(bool original)
+    {
+        var stock = original ? new ModsDialog() : null;
+        App.Director.PopState(this);
+        if (stock != null) _ = App.Director.PushState(stock);
+    }
+
+    private async Task RestartSaved()
+    {
+        if (deck.CanApply(trust)) { await Finish(); return; }
+        if (await Ask(L10n.T("ui.action.restart.prompt"), L10n.T("ui.action.restart.now"))) Apply.Restart();
+    }
+}

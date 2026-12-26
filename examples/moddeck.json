@@ -1,0 +1,38 @@
+{
+  "options": [
+    {
+      "key": "compact",
+      "group": {
+        "en": "Interface",
+        "zh-cn": "界面"
+      },
+      "kind": "bool",
+      "label": {
+        "en": "Compact layout",
+        "zh-cn": "紧凑布局"
+      },
+      "description": {
+        "en": "Reduce row spacing to show more mods in the list.",
+        "zh-cn": "缩小模组列表的行间距，显示更多条目。"
+      },
+      "default": false
+    },
+    {
+      "key": "autoTrustAll",
+      "group": {
+        "en": "Libraries",
+        "zh-cn": "程序库"
+      },
+      "kind": "bool",
+      "label": {
+        "en": "Trust all mods by default",
+        "zh-cn": "默认信任所有模组"
+      },
+      "description": {
+        "en": "High risk. When applying changes, automatically trust new DLLs from all selected mods. They run after restarting. Saved only on this computer.",
+        "zh-cn": "高风险。应用时自动信任所有已勾选模组的新 DLL，重启后执行。仅在本机保存。"
+      },
+      "default": false
+    }
+  ]
+}

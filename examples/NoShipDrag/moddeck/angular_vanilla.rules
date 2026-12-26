@@ -1,0 +1,11 @@
+Actions
+[
+	{
+		Action = Overrides
+		OverrideIn = "<ships/terran/terran.rules>/Terran"
+		Overrides
+		{
+			AngularDrag = &<./Data/ships/base_ship.rules>/AngularDrag
+		}
+	}
+]

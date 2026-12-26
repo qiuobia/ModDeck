@@ -1,0 +1,386 @@
+{
+  "icon": "ui/icon.png",
+  "minModDeckVersion": "1.2.0",
+  "restartRequired": false,
+  "name": {
+    "en": "ModDeck All-Controls Showcase",
+    "zh-cn": "ModDeck 全控件测试示例",
+    "zh-tw": "ModDeck 全控制項測試範例"
+  },
+  "description": {
+    "en": "Safe pure-.rules test mod (zero DLL, no gameplay edits) that exercises every ModDeck 1.2.0 UI control and manifest feature.\n\n<green>Controls included:</green> bool checkbox, choice slider with inline captions, 16-item paged choice dropdown, single-step read-only choice, integer/decimal/non-divisible number sliders, direct-input-only huge number, regular and empty text fields.\n<yellow>1.2.0 features included:</yellow> list icon, intro Logo, XML formatting, whenMode disable (dim + lock + condition hint), whenMode hide (auto-collapsing empty group), live restartRequired: false vs restartRequired: true, minModDeckVersion, and declarative rules / ruleOverride.",
+    "zh-cn": "零侵入纯 .rules 测试模组（无 DLL，不改原版玩法或存档），一次性用满 ModDeck 1.2.0 全部 UI 控件与接入特性。\n\n<green>包含控件：</green>bool 勾选框、带行内选项胶囊的单选滑条、16 项分页下拉单选、单档只读选项、整数/负到正小数/非整除上限数值滑条、超范围纯直接输入数值、常规文本与空串文本。\n<yellow>包含 1.2.0 特性：</yellow>列表图标、简介 Logo、XML 富文本、whenMode=disable 实时置灰锁定与条件提示、whenMode=hide 隐藏与空分组自动收起、免重启与需重启混合判定、minModDeckVersion 以及声明式 rules / ruleOverride。",
+    "zh-tw": "零侵入純 .rules 測試模組（無 DLL，不改原版玩法或存檔），一次性用滿 ModDeck 1.2.0 全部 UI 控制項與接入特性。\n\n<green>包含控制項：</green>bool 勾選框、帶行內選項膠囊的單選滑條、16 項分頁下拉單選、單檔唯讀選項、整數/負到正小數/非整除上限數值滑條、超範圍純直接輸入數值、常規文字與空字串文字。\n<yellow>包含 1.2.0 特性：</yellow>列表圖示、簡介 Logo、XML 富文字、whenMode=disable 即時置灰鎖定與條件提示、whenMode=hide 隱藏與空分組自動收起、免重啟與需重啟混合判定、minModDeckVersion 以及宣告式 rules / ruleOverride。"
+  },
+  "options": [
+    {
+      "key": "masterEnabled",
+      "group": {
+        "en": "Basics & Live Conditions",
+        "zh-cn": "基础控件与实时联动",
+        "zh-tw": "基礎控制項與即時聯動"
+      },
+      "label": {
+        "en": "Master switch (bool)",
+        "zh-cn": "总开关（bool 勾选框）",
+        "zh-tw": "總開關（bool 勾選框）"
+      },
+      "description": {
+        "en": "Live toggle. Turning this off dims and locks Opacity and Bias below, and collapses the Hidden group.",
+        "zh-cn": "免重启勾选框。关闭后会实时置灰锁定下方「透明度」与「小数偏移」，并自动收起「高级选项（隐藏联动）」整个分组。",
+        "zh-tw": "免重啟勾選框。關閉後會即時置灰鎖定下方「透明度」與「小數偏移」，並自動收起「進階選項（隱藏聯動）」整個分組。"
+      },
+      "kind": "bool",
+      "default": true
+    },
+    {
+      "key": "workMode",
+      "group": {
+        "en": "Basics & Live Conditions",
+        "zh-cn": "基础控件与实时联动",
+        "zh-tw": "基礎控制項與即時聯動"
+      },
+      "label": {
+        "en": "Mode (inline choice slider)",
+        "zh-cn": "工作模式（单选滑条 + 行内胶囊）",
+        "zh-tw": "工作模式（單選滑條 + 行內膠囊）"
+      },
+      "description": {
+        "en": "Drag across Off / Basic / Pro to test live disable and hide dependencies without losing slider capture.",
+        "zh-cn": "依次拖动到「关闭 / 基础 / 专业」：关闭时「透明度」置灰；切到「专业」时下方隐藏分组实时展开，且拖动过程不断开滑条捕获。",
+        "zh-tw": "依序拖動到「關閉 / 基礎 / 專業」：關閉時「透明度」置灰；切到「專業」時下方隱藏分組即時展開，且拖動過程不斷開滑條捕獲。"
+      },
+      "kind": "choice",
+      "choices": ["off", "basic", "pro"],
+      "choiceLabels": {
+        "off": { "en": "Off", "zh-cn": "关闭", "zh-tw": "關閉" },
+        "basic": { "en": "Basic", "zh-cn": "基础", "zh-tw": "基礎" },
+        "pro": { "en": "Pro", "zh-cn": "专业", "zh-tw": "專業" }
+      },
+      "default": "basic"
+    },
+    {
+      "key": "opacity",
+      "group": {
+        "en": "Basics & Live Conditions",
+        "zh-cn": "基础控件与实时联动",
+        "zh-tw": "基礎控制項與即時聯動"
+      },
+      "label": {
+        "en": "Opacity (number slider + AND/OR disable)",
+        "zh-cn": "透明度（数值滑条 + 多条件置灰）",
+        "zh-tw": "透明度（數值滑條 + 多條件置灰）"
+      },
+      "description": {
+        "en": "Tests multi-condition whenMode = disable: requires Master switch = On AND Mode = Basic / Pro.",
+        "zh-cn": "测试多条件 AND/OR 置灰（whenMode = disable）：需同时满足总开关=开 且 工作模式=基础/专业。",
+        "zh-tw": "測試多條件 AND/OR 置灰（whenMode = disable）：需同時滿足總開關=開 且 工作模式=基礎/專業。"
+      },
+      "kind": "number",
+      "min": 10,
+      "max": 100,
+      "step": 10,
+      "unit": "%",
+      "default": 80,
+      "when": {
+        "masterEnabled": true,
+        "workMode": ["basic", "pro"]
+      },
+      "whenMode": "disable"
+    },
+    {
+      "key": "bias",
+      "group": {
+        "en": "Basics & Live Conditions",
+        "zh-cn": "基础控件与实时联动",
+        "zh-tw": "基礎控制項與即時聯動"
+      },
+      "label": {
+        "en": "Decimal bias (negative to positive)",
+        "zh-cn": "小数偏移（负到正 + 多语言单位）",
+        "zh-tw": "小數偏移（負到正 + 多語言單位）"
+      },
+      "description": {
+        "en": "Tests signed decimal step slider (-1.5 to 1.5, step 0.25) with localized unit.",
+        "zh-cn": "测试带负号的小数步进滑条（-1.5 至 1.5，步长 0.25）及多语言单位（倍 / x）。",
+        "zh-tw": "測試帶負號的小數步進滑條（-1.5 至 1.5，步長 0.25）及多語言單位（倍 / x）。"
+      },
+      "kind": "number",
+      "min": -1.5,
+      "max": 1.5,
+      "step": 0.25,
+      "unit": { "en": "x", "zh-cn": "倍", "zh-tw": "倍" },
+      "default": 0.25,
+      "when": { "masterEnabled": true },
+      "whenMode": "disable"
+    },
+    {
+      "key": "proTemplate",
+      "group": {
+        "en": "Advanced (Hidden Group)",
+        "zh-cn": "高级选项（隐藏联动）",
+        "zh-tw": "進階選項（隱藏聯動）"
+      },
+      "label": {
+        "en": "Pro template (text + hide)",
+        "zh-cn": "专业模板（文本输入 + 隐藏联动）",
+        "zh-tw": "專業範本（文字輸入 + 隱藏聯動）"
+      },
+      "description": {
+        "en": "Visible only when Master = On and Mode = Pro; collapses together with the entire group heading otherwise.",
+        "zh-cn": "仅在总开关=开 且 工作模式=专业 时显示；其余状态整项连同「高级选项（隐藏联动）」分组标题自动收起。",
+        "zh-tw": "僅在總開關=開 且 工作模式=專業 時顯示；其餘狀態整項連同「進階選項（隱藏聯動）」分組標題自動收起。"
+      },
+      "kind": "text",
+      "default": "{speed} m/s",
+      "when": {
+        "masterEnabled": true,
+        "workMode": "pro"
+      },
+      "whenMode": "hide"
+    },
+    {
+      "key": "proStepCap",
+      "group": {
+        "en": "Advanced (Hidden Group)",
+        "zh-cn": "高级选项（隐藏联动）",
+        "zh-tw": "進階選項（隱藏聯動）"
+      },
+      "label": {
+        "en": "Non-divisible range (0..10 step 3)",
+        "zh-cn": "非整除上限滑条（0..10 步长 3）",
+        "zh-tw": "非整除上限滑條（0..10 步長 3）"
+      },
+      "description": {
+        "en": "Valid slider stops are 0, 3, 6, 9 (never exceeding max 10).",
+        "zh-cn": "滑条档位停在不超过上限的最后一档：0、3、6、9。",
+        "zh-tw": "滑條檔位停在不超過上限的最後一檔：0、3、6、9。"
+      },
+      "kind": "number",
+      "min": 0,
+      "max": 10,
+      "step": 3,
+      "default": 3,
+      "when": {
+        "masterEnabled": true,
+        "workMode": "pro"
+      },
+      "whenMode": "hide"
+    },
+    {
+      "key": "palette",
+      "group": {
+        "en": "Edge & Special Controls",
+        "zh-cn": "边界与特殊控件",
+        "zh-tw": "邊界與特殊控制項"
+      },
+      "label": {
+        "en": "Palette (16 choices, paged menu)",
+        "zh-cn": "配色方案（16 项分页下拉）",
+        "zh-tw": "配色方案（16 項分頁下拉）"
+      },
+      "description": {
+        "en": "More than 8 choices hides the inline caption strip; click the value button to open a paginated menu.",
+        "zh-cn": "超过 8 项自动不排胶囊行；点击右侧当前值按钮可测试带「上一页 / 下一页」的分页下拉菜单。",
+        "zh-tw": "超過 8 項自動不排膠囊行；點擊右側目前值按鈕可測試帶「上一頁 / 下一頁」的分頁下拉選單。"
+      },
+      "kind": "choice",
+      "choices": ["p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09", "p10", "p11", "p12", "p13", "p14", "p15", "p16"],
+      "choiceLabels": {
+        "p01": { "en": "01 Cobalt", "zh-cn": "01 钴蓝", "zh-tw": "01 鈷藍" },
+        "p02": { "en": "02 Amber", "zh-cn": "02 琥珀", "zh-tw": "02 琥珀" },
+        "p03": { "en": "03 Emerald", "zh-cn": "03 翠绿", "zh-tw": "03 翠綠" },
+        "p04": { "en": "04 Crimson", "zh-cn": "04 绯红", "zh-tw": "04 緋紅" },
+        "p05": { "en": "05 Violet", "zh-cn": "05 紫罗兰", "zh-tw": "05 紫羅蘭" },
+        "p06": { "en": "06 Cyan", "zh-cn": "06 青蓝", "zh-tw": "06 青藍" },
+        "p07": { "en": "07 Gold", "zh-cn": "07 鎏金", "zh-tw": "07 鎏金" },
+        "p08": { "en": "08 Coral", "zh-cn": "08 珊瑚", "zh-tw": "08 珊瑚" },
+        "p09": { "en": "09 Slate", "zh-cn": "09 石板灰", "zh-tw": "09 石板灰" },
+        "p10": { "en": "10 Mint", "zh-cn": "10 薄荷", "zh-tw": "10 薄荷" },
+        "p11": { "en": "11 Indigo", "zh-cn": "11 靛青", "zh-tw": "11 靛青" },
+        "p12": { "en": "12 Ochre", "zh-cn": "12 赭石", "zh-tw": "12 赭石" },
+        "p13": { "en": "13 Rose", "zh-cn": "13 玫瑰", "zh-tw": "13 玫瑰" },
+        "p14": { "en": "14 Teal", "zh-cn": "14 鸭青", "zh-tw": "14 鴨青" },
+        "p15": { "en": "15 Ivory", "zh-cn": "15 象牙白", "zh-tw": "15 象牙白" },
+        "p16": { "en": "16 Obsidian", "zh-cn": "16 黑曜石", "zh-tw": "16 黑曜石" }
+      },
+      "default": "p01"
+    },
+    {
+      "key": "directSeed",
+      "group": {
+        "en": "Edge & Special Controls",
+        "zh-cn": "边界与特殊控件",
+        "zh-tw": "邊界與特殊控制項"
+      },
+      "label": {
+        "en": "Huge seed (inline numeric input)",
+        "zh-cn": "超大随机种子（无滑条就地输入）",
+        "zh-tw": "超大隨機種子（無滑條就地輸入）"
+      },
+      "description": {
+        "en": "Range 0..100,000,000 exceeds slider cap (16,777,216), so ModDeck renders a direct inline numeric box without popping up a dialog.",
+        "zh-cn": "范围 0–100000000 超过滑条档位上限（16777216），直接在卡片内输入数值并自动校验范围，不弹出对话框。",
+        "zh-tw": "範圍 0–100000000 超過滑條檔位上限（16777216），直接在卡片內輸入數值並自動校驗範圍，不彈出對話框。"
+      },
+      "kind": "number",
+      "min": 0,
+      "max": 100000000,
+      "step": 1,
+      "default": 42
+    },
+    {
+      "key": "dialogNumber",
+      "group": {
+        "en": "Edge & Special Controls",
+        "zh-cn": "边界与特殊控件",
+        "zh-tw": "邊界與特殊控制項"
+      },
+      "label": {
+        "en": "Forced dialog number (inputMode=dialog)",
+        "zh-cn": "强制弹窗数值（inputMode=dialog）",
+        "zh-tw": "強制彈窗數值（inputMode=dialog）"
+      },
+      "description": {
+        "en": "Uses inputMode = \"dialog\" to force the modal text-entry dialog even for a bounded number option.",
+        "zh-cn": "演示通过 inputMode = \"dialog\" 强制规定带范围数值框也弹出输入窗口。",
+        "zh-tw": "示範透過 inputMode = \"dialog\" 強制規定帶範圍數值框也彈出輸入視窗。"
+      },
+      "kind": "number",
+      "min": 1,
+      "max": 100,
+      "step": 1,
+      "default": 50,
+      "inputMode": "dialog"
+    },
+    {
+      "key": "emptyNote",
+      "group": {
+        "en": "Edge & Special Controls",
+        "zh-cn": "边界与特殊控件",
+        "zh-tw": "邊界與特殊控制項"
+      },
+      "label": {
+        "en": "Inline text input (inputMode=inline)",
+        "zh-cn": "强制就地文本项（inputMode=inline）",
+        "zh-tw": "強制就地文字項（inputMode=inline）"
+      },
+      "description": {
+        "en": "Uses inputMode = \"inline\" with an empty default: click and type directly in the card without popping up a dialog.",
+        "zh-cn": "演示通过 inputMode = \"inline\" 强制规定任意文本项也在卡片内直接编辑，不弹窗；默认空串显示「（空）」。",
+        "zh-tw": "示範透過 inputMode = \"inline\" 強制規定任意文字項也在卡片內直接編輯，不彈窗；預設空字串顯示「（空）」。"
+      },
+      "kind": "text",
+      "default": "",
+      "inputMode": "inline"
+    },
+    {
+      "key": "lockedChannel",
+      "group": {
+        "en": "Edge & Special Controls",
+        "zh-cn": "边界与特殊控件",
+        "zh-tw": "邊界與特殊控制項"
+      },
+      "label": {
+        "en": "Single-choice read-only",
+        "zh-cn": "单档只读项",
+        "zh-tw": "單檔唯讀項"
+      },
+      "description": {
+        "en": "Only one choice exists, so the control renders as read-only without a slider.",
+        "zh-cn": "候选项仅 1 个，自动呈只读不可点击状态且不生成滑条。",
+        "zh-tw": "候選項僅 1 個，自動呈唯讀不可點擊狀態且不產生滑條。"
+      },
+      "kind": "choice",
+      "choices": ["stable"],
+      "choiceLabels": {
+        "stable": { "en": "Stable (Locked)", "zh-cn": "稳定通道（只读）", "zh-tw": "穩定通道（唯讀）" }
+      },
+      "default": "stable"
+    },
+    {
+      "key": "restartSwitch",
+      "group": {
+        "en": "Restart & Declarative Rules",
+        "zh-cn": "重启判定与声明式规则",
+        "zh-tw": "重啟判定與宣告式規則"
+      },
+      "label": {
+        "en": "Option requiring restart",
+        "zh-cn": "显式需重启开关（restartRequired=true）",
+        "zh-tw": "顯式需重啟開關（restartRequired=true）"
+      },
+      "description": {
+        "en": "Overrides top-level restartRequired=false. Changing only live options above saves without restart; toggling this triggers the restart prompt.",
+        "zh-cn": "覆写顶层 restartRequired=false。只改上面带绿标的项点「完成」直接免重启保存；一旦改动本项就会弹出重启确认框。",
+        "zh-tw": "覆寫頂層 restartRequired=false。只改上面帶綠標的項點「完成」直接免重啟儲存；一旦改動本項就會彈出重啟確認框。"
+      },
+      "kind": "bool",
+      "default": false,
+      "restartRequired": true
+    },
+    {
+      "key": "rulePreset",
+      "group": {
+        "en": "Restart & Declarative Rules",
+        "zh-cn": "重启判定与声明式规则",
+        "zh-tw": "重啟判定與宣告式規則"
+      },
+      "label": {
+        "en": "Declarative .rules preset",
+        "zh-cn": "声明式 .rules 文件切换",
+        "zh-tw": "宣告式 .rules 檔案切換"
+      },
+      "description": {
+        "en": "Applies harmless test files moddeck/preset_alpha.rules or preset_beta.rules during preload (always requires restart).",
+        "zh-cn": "预加载时自动执行无害子规则文件（写入自定义节点 ModDeckShowcaseTest），即使顶层 restartRequired=false 也会自动强制要求重启。",
+        "zh-tw": "預載入時自動執行無害子規則檔案（寫入自訂節點 ModDeckShowcaseTest），即使頂層 restartRequired=false 也會自動強制要求重啟。"
+      },
+      "kind": "choice",
+      "choices": ["none", "alpha", "beta"],
+      "choiceLabels": {
+        "none": { "en": "Default", "zh-cn": "默认", "zh-tw": "預設" },
+        "alpha": { "en": "Alpha", "zh-cn": "方案 A", "zh-tw": "方案 A" },
+        "beta": { "en": "Beta", "zh-cn": "方案 B", "zh-tw": "方案 B" }
+      },
+      "default": "none",
+      "rules": {
+        "alpha": "moddeck/preset_alpha.rules",
+        "beta": "moddeck/preset_beta.rules"
+      }
+    },
+    {
+      "key": "ruleScale",
+      "group": {
+        "en": "Restart & Declarative Rules",
+        "zh-cn": "重启判定与声明式规则",
+        "zh-tw": "重啟判定與宣告式規則"
+      },
+      "label": {
+        "en": "Declarative ruleOverride (suffix + map)",
+        "zh-cn": "声明式字段覆写（后缀 + map + 条件）",
+        "zh-tw": "宣告式欄位覆寫（後綴 + map + 條件）"
+      },
+      "description": {
+        "en": "Active when preset is Alpha or Beta; writes Scale = Infinity when 0 or N% otherwise.",
+        "zh-cn": "当上面选方案 A/B 时解锁；0 映射为 Infinity，其余拼接 % 写入 ModDeckShowcaseTest/Scale。",
+        "zh-tw": "當上面選方案 A/B 時解鎖；0 映射為 Infinity，其餘拼接 % 寫入 ModDeckShowcaseTest/Scale。"
+      },
+      "kind": "number",
+      "min": 0,
+      "max": 200,
+      "step": 25,
+      "unit": "%",
+      "default": 100,
+      "when": { "rulePreset": ["alpha", "beta"] },
+      "whenMode": "disable",
+      "ruleOverride": {
+        "in": "ModDeckShowcaseTest",
+        "key": "Scale",
+        "suffix": "%",
+        "map": { "0": "Infinity" },
+        "createIfNotExisting": true
+      }
+    }
+  ]
+}

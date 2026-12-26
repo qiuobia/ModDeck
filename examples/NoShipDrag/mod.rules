@@ -1,0 +1,49 @@
+// ============================================================================
+// 无阻力太空 / Zero Ship Drag — Cosmoteer 0.30.5a 纯原版 .rules 数据 Mod
+// ID: moddeck.no_ship_drag
+//
+// 纯原版默认效果（无需 ModLoader / 无需 DLL）：
+//   将 Terran 舰船的线性阻力（LinearDrag）与旋转阻力（AngularDrag）全部归零，
+//   还原纯牛顿惯性太空飞行；保留小行星（Asteroid / Megaroid）原版阻力。
+//
+// 配合 ModDeck 1.2.0+ 可选配置（依然纯 .rules，零 DLL）：
+//   • 线性阻力模式：完全无阻力 / 纯线性阻力（解除 75 m/s 三次方软上限）/ 原版阻力
+//   • 纯线性阻力系数（5%–100%，默认 40%）
+//   • 旋转阻力模式：无旋转阻力 / 原版 40%
+//   • 硬速度上限（0 = 无限制 Infinity，或 25–500 m/s）
+//   • 是否同步取消小行星（Asteroid / Megaroid）阻力
+// ============================================================================
+
+ID = moddeck.no_ship_drag
+Name = "无阻力太空 / Zero Ship Drag"
+Version = 1.0.0
+CompatibleGameVersions = ["0.30.5a"]
+ModifiesGameplay = true
+Author = "阡陌"
+Description = "纯原版 .rules 数据模组（无 DLL、无需 ModLoader）。默认将所有人类（Terran）舰船的线性与旋转阻力归零，还原纯牛顿惯性太空飞行，同时保留小行星原版阻力。\n\n"\
+              "• 纯原版运行：直接生效为完全无阻力太空。\n"\
+              "• 配合 ModDeck 1.2.0+：可在模组选项中自由切换完全无阻力 / 纯线性阻力（可调阻尼系数，解除 75 m/s 三次方软上限）/ 原版阻力，独立开关旋转阻力、设定硬速度上限，并可选取消小行星阻力。\n\n"\
+              "<yellow>提示：纯牛顿惯性下松开指令不会自动减速，请为飞船配备足够的反推与姿态推进器。</yellow>\n\n"\
+              "Pure vanilla .rules mod (no DLL). Removes linear and angular drag for Terran ships by default; with ModDeck 1.2.0+, supports switching drag modes (zero / pure linear / vanilla), tuning linear damping, angular drag, hard speed cap, and asteroid drag."
+
+Actions
+[
+	{
+		Action = Overrides
+		OverrideIn = "<ships/terran/terran.rules>/Terran"
+		Overrides
+		{
+			LinearDrag
+			{
+				Type = Viscous
+				Coefficient = 0
+			}
+
+			AngularDrag
+			{
+				Type = Viscous
+				Coefficient = 0
+			}
+		}
+	}
+]

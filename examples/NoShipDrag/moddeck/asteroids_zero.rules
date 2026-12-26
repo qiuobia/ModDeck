@@ -1,0 +1,39 @@
+Actions
+[
+	{
+		Action = Overrides
+		OverrideIn = "<ships/asteroid/asteroid.rules>/Asteroid"
+		Overrides
+		{
+			LinearDrag
+			{
+				Type = Viscous
+				Coefficient = 0
+			}
+
+			AngularDrag
+			{
+				Type = Viscous
+				Coefficient = 0
+			}
+		}
+	}
+	{
+		Action = Overrides
+		OverrideIn = "<ships/megaroid/megaroid.rules>/Megaroid"
+		Overrides
+		{
+			LinearDrag
+			{
+				Type = Viscous
+				Coefficient = 0
+			}
+
+			AngularDrag
+			{
+				Type = Viscous
+				Coefficient = 0
+			}
+		}
+	}
+]

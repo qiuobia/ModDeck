@@ -1,0 +1,12 @@
+Actions
+[
+	{
+		Action = Overrides
+		OverrideIn = "ModDeckShowcaseTest"
+		CreateIfNotExisting = true
+		Overrides
+		{
+			Preset = "alpha"
+		}
+	}
+]

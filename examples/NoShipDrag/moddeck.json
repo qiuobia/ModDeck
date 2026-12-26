@@ -1,0 +1,175 @@
+{
+  "minModDeckVersion": "1.2.0",
+  "name": {
+    "en": "Zero Ship Drag",
+    "zh-cn": "无阻力太空",
+    "zh-tw": "無阻力太空"
+  },
+  "description": {
+    "en": "Pure vanilla .rules data mod (no DLL or ModLoader required). Removes linear and angular drag for Terran ships by default while keeping vanilla drag on asteroids.\n\n• Standalone vanilla: always runs pure zero ship drag.\n• With ModDeck 1.2.0+: configure linear drag mode (Zero / Pure Linear without the 75 m/s cubic soft cap / Vanilla), tune linear drag damping percentage, toggle angular drag, set a hard speed cap, and optionally remove asteroid drag.\n\n<yellow>Tip: Under zero drag, ships do not slow down automatically — equip retro and rotational thrusters for braking.</yellow>",
+    "zh-cn": "纯原版 .rules 数据模组（无 DLL、无需 ModLoader）。默认将人类（Terran）舰船的线性与旋转阻力归零，同时保留小行星原版阻力。\n\n• 纯原版运行：直接以完全无阻力太空生效。\n• 配合 ModDeck 1.2.0+：可自由切换线性阻力模式（完全无阻力 / 纯线性阻力解除 75 m/s 三次方软上限 / 原版阻力）、调节线性阻力系数、独立控制旋转阻力、设定硬速度上限，以及可选取消小行星阻力。\n\n<yellow>提示：纯牛顿惯性下松开指令不会自动减速，请为飞船配备足够的反推与姿态推进器。</yellow>",
+    "zh-tw": "純原版 .rules 資料模組（無 DLL、無需 ModLoader）。預設將人類（Terran）艦船的線性與旋轉阻力歸零，同時保留小行星原版阻力。\n\n• 純原版執行：直接以完全無阻力太空生效。\n• 配合 ModDeck 1.2.0+：可自由切換線性阻力模式（完全無阻力 / 純線性阻力解除 75 m/s 三次方軟上限 / 原版阻力）、調節線性阻力係數、獨立控制旋轉阻力、設定硬速度上限，以及可選取消小行星阻力。\n\n<yellow>提示：純牛頓慣性下鬆開指令不會自動減速，請為飛船配備足夠的反推與姿態推進器。</yellow>"
+  },
+  "options": [
+    {
+      "key": "linearMode",
+      "group": {
+        "en": "Ship Drag",
+        "zh-cn": "舰船阻力",
+        "zh-tw": "艦船阻力"
+      },
+      "label": {
+        "en": "Linear drag mode",
+        "zh-cn": "线性阻力模式",
+        "zh-tw": "線性阻力模式"
+      },
+      "description": {
+        "en": "Zero = pure Newtonian inertia; Linear Only = viscous drag with no cubic soft cap above 75 m/s; Vanilla = stock exponential drag.",
+        "zh-cn": "完全无阻力 = 纯牛顿惯性；纯线性阻力 = 保留线性阻尼但解除 75 m/s 以上三次方软上限；原版 = 恢复游戏默认指数阻力。",
+        "zh-tw": "完全無阻力 = 純牛頓慣性；純線性阻力 = 保留線性阻尼但解除 75 m/s 以上三次方軟上限；原版 = 恢復遊戲預設指數阻力。"
+      },
+      "kind": "choice",
+      "choices": ["zero", "linear", "vanilla"],
+      "choiceLabels": {
+        "zero": {
+          "en": "Zero Drag (Newtonian)",
+          "zh-cn": "完全无阻力（纯牛顿惯性）",
+          "zh-tw": "完全無阻力（純牛頓慣性）"
+        },
+        "linear": {
+          "en": "Linear Only (No Cubic Cap)",
+          "zh-cn": "纯线性阻力（解除三次方上限）",
+          "zh-tw": "純線性阻力（解除三次方上限）"
+        },
+        "vanilla": {
+          "en": "Vanilla (Exponential)",
+          "zh-cn": "原版阻力（含高速软上限）",
+          "zh-tw": "原版阻力（含高速軟上限）"
+        }
+      },
+      "default": "zero",
+      "rules": {
+        "linear": "moddeck/linear_viscous.rules",
+        "vanilla": "moddeck/linear_vanilla.rules"
+      }
+    },
+    {
+      "key": "linearDragPercent",
+      "group": {
+        "en": "Ship Drag",
+        "zh-cn": "舰船阻力",
+        "zh-tw": "艦船阻力"
+      },
+      "label": {
+        "en": "Linear drag coefficient",
+        "zh-cn": "线性阻力系数",
+        "zh-tw": "線性阻力係數"
+      },
+      "description": {
+        "en": "Applies only when Linear drag mode is set to Linear Only. Default 40% matches vanilla low-speed damping; lower values give higher top speed.",
+        "zh-cn": "仅在「线性阻力模式」选择「纯线性阻力」时生效。默认 40% 与原版低速段阻尼完全一致，数值越低极速越高。",
+        "zh-tw": "僅在「線性阻力模式」選擇「純線性阻力」時生效。預設 40% 與原版低速段阻尼完全一致，數值越低極速越高。"
+      },
+      "kind": "number",
+      "min": 5,
+      "max": 100,
+      "step": 5,
+      "unit": "%",
+      "default": 40,
+      "when": { "linearMode": "linear" },
+      "ruleOverride": {
+        "in": "<ships/terran/terran.rules>/Terran/LinearDrag",
+        "key": "Coefficient",
+        "suffix": "%"
+      }
+    },
+    {
+      "key": "angularMode",
+      "group": {
+        "en": "Ship Drag",
+        "zh-cn": "舰船阻力",
+        "zh-tw": "艦船阻力"
+      },
+      "label": {
+        "en": "Angular drag",
+        "zh-cn": "旋转阻力",
+        "zh-tw": "旋轉阻力"
+      },
+      "description": {
+        "en": "Choose whether Terran ships spin freely with pure inertia or keep vanilla 40% rotational damping.",
+        "zh-cn": "选择人类舰船取消旋转阻力（纯惯性自旋），或保留原版 40% 旋转阻尼。",
+        "zh-tw": "選擇人類艦船取消旋轉阻力（純慣性自旋），或保留原版 40% 旋轉阻尼。"
+      },
+      "kind": "choice",
+      "choices": ["zero", "vanilla"],
+      "choiceLabels": {
+        "zero": {
+          "en": "Zero Angular Drag",
+          "zh-cn": "无旋转阻力（纯惯性）",
+          "zh-tw": "無旋轉阻力（純慣性）"
+        },
+        "vanilla": {
+          "en": "Vanilla (40%)",
+          "zh-cn": "原版旋转阻力（40%）",
+          "zh-tw": "原版旋轉阻力（40%）"
+        }
+      },
+      "default": "zero",
+      "rules": {
+        "vanilla": "moddeck/angular_vanilla.rules"
+      }
+    },
+    {
+      "key": "maxSpeed",
+      "group": {
+        "en": "Speed & Asteroids",
+        "zh-cn": "速度与小行星",
+        "zh-tw": "速度與小行星"
+      },
+      "label": {
+        "en": "Hard speed cap",
+        "zh-cn": "硬速度上限",
+        "zh-tw": "硬速度上限"
+      },
+      "description": {
+        "en": "Set to 0 for unlimited speed (Infinity). Any positive value caps Terran ships' maximum linear velocity in m/s.",
+        "zh-cn": "设为 0 表示无限制（Infinity）；设为非 0 时对人类舰船施加硬速度上限（m/s）。",
+        "zh-tw": "設為 0 表示無限制（Infinity）；設為非 0 時對人類艦船施加硬速度上限（m/s）。"
+      },
+      "kind": "number",
+      "min": 0,
+      "max": 500,
+      "step": 25,
+      "unit": "m/s",
+      "default": 0,
+      "ruleOverride": {
+        "in": "<ships/terran/terran.rules>/Terran",
+        "key": "MaxAbsLinearVelocity",
+        "map": { "0": "Infinity" }
+      }
+    },
+    {
+      "key": "affectAsteroids",
+      "group": {
+        "en": "Speed & Asteroids",
+        "zh-cn": "速度与小行星",
+        "zh-tw": "速度與小行星"
+      },
+      "label": {
+        "en": "Remove asteroid drag",
+        "zh-cn": "小行星也取消阻力",
+        "zh-tw": "小行星也取消阻力"
+      },
+      "description": {
+        "en": "Off by default so bumped asteroids stop eventually. Enable to set Asteroid and Megaroid drag to zero as well.",
+        "zh-cn": "默认关闭，保留小行星原版阻力以防撞飞后无限飘走；开启后同步取消小行星（Asteroid / Megaroid）的线性与旋转阻力。",
+        "zh-tw": "預設關閉，保留小行星原版阻力以防撞飛後無限飄走；開啟後同步取消小行星（Asteroid / Megaroid）的線性與旋轉阻力。"
+      },
+      "kind": "bool",
+      "default": false,
+      "rules": {
+        "true": "moddeck/asteroids_zero.rules"
+      }
+    }
+  ]
+}

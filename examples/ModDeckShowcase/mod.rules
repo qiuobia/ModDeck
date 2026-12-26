@@ -1,0 +1,32 @@
+// ============================================================================
+// ModDeck 全控件实机测试示例 / ModDeck All-Controls Showcase
+// ID: moddeck.showcase
+//
+// 纯 .rules 测试模组（无 DLL，不修改原版玩法或存档，仅向自定义节点写入演示字段），
+// 覆盖 ModDeck 1.2.0 全部 UI 控件形态、条件联动、免重启声明与声明式规则能力。
+// ============================================================================
+
+ID = moddeck.showcase
+Name = "ModDeck 全控件测试示例 / All-Controls Showcase"
+Version = 1.0.0
+CompatibleGameVersions = ["0.30.5a"]
+ModifiesGameplay = false
+Author = "阡陌"
+Logo = "ui/logo.png"
+Description = "ModDeck 1.2.0 全控件实机测试示例模组（零 DLL，不影响原版玩法）。\n\n"\
+              "<green>覆盖全部选项控件：</green>bool 勾选框、单选滑条 + 行内胶囊、16 项分页下拉单选、单档只读项、常规/小数/非整除上限数值滑条、超大数据范围纯直接输入数值、常规/空串文本输入。\n"\
+              "<yellow>覆盖全部 1.2.0 新特性：</yellow>列表图标与 Logo、富文本简介、whenMode = disable 置灰锁定、whenMode = hide 隐藏与空分组折叠、restartRequired = false 免重启即时生效与单项覆写重启、minModDeckVersion 与声明式 rules / ruleOverride。"
+
+Actions
+[
+	{
+		Action = Overrides
+		OverrideIn = "ModDeckShowcaseTest"
+		CreateIfNotExisting = true
+		Overrides
+		{
+			Preset = "none"
+			Scale = 100%
+		}
+	}
+]

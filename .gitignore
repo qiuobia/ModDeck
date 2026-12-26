@@ -1,0 +1,20 @@
+# Build artifacts and release packages
+bin/
+obj/
+**/bin/
+**/obj/
+dist/
+
+# Local backups and temporary files
+History/
+TestResults/
+*.log
+*.tmp
+
+# IDE and OS metadata
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
