@@ -4,6 +4,19 @@ English | [简体中文](作者接入.md)
 
 Place a UTF-8 encoded `moddeck.json` file in your mod's root directory. ModDeck displays options in array order and saves each mod's values after the player applies changes. The manifest contains data only—ModDeck never executes arbitrary code from it. C# mods read saved values themselves, and starting with **1.2.0**, pure `.rules` mods can also bind options declaratively via `rules` and `ruleOverride` so ModDeck applies standard game rule actions automatically during preload without requiring a DLL.
 
+## Top-Level Fields Reference
+
+The root of `moddeck.json` is a JSON object. Every top-level field is optional—you may omit `options` to declare only an icon, localized metadata, or a minimum ModDeck version:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `icon` | string | Mod-relative path to the list icon (PNG, ≤ 1 MiB, ≤ 512×512). |
+| `name` | string or language map | Overrides the displayed mod name in ModDeck without altering stock `mod.rules` or player nicknames; all translations are indexed for search. |
+| `description` | string or language map | Overrides the overview text in ModDeck; supports stock XML formatting fragments (automatically falls back to plain text if invalid). |
+| `minModDeckVersion` | string | Minimum required ModDeck version (`Major.Minor` or `Major.Minor.Patch`, e.g. `"1.2.0"`). |
+| `restartRequired` | boolean | Default restart policy for all options (defaults to `true`); overridable per option (options with declarative rules always require a restart). |
+| `options` | array | Declared configurable options; omitting it or passing `[]` means no options. |
+
 ## Providing Only a List Icon
 
 Starting with 1.1.1, a `moddeck.json` alongside `mod.rules` can contain only the following. If you already declare options, place `icon` at the top level alongside `options`.
@@ -39,7 +52,19 @@ Every entry requires `key`, `kind`, and `default`. `key` must be non-empty, have
 | `number` | Inclusive range advancing from `min` by positive `step`. `min`, `max`, and `step` are JSON numbers, defaulting to `0`, `100`, and `1` when omitted. Default may be a number or numeric string | `1.25` |
 | `text` | Default must be a string; empty strings and leading/trailing whitespace are preserved | `Fleet` |
 
-An optional `group` displays a shared group heading above consecutive options with the same group name. For `number`, `unit` is display-only and is not included in the saved value. Choice sliders follow the order of `choices`. Numeric sliders stop at the last valid step not exceeding `max` (for example, `0` to `10` with a step of `3` ends at `9`). Single-step options are read-only, and numeric options with too many steps use direct input.
+### Option Controls and Grouping (1.2.0+)
+
+- **Collapsible Group Cards (`group`):** Consecutive options sharing the same `group` render inside a frosted-glass card with a silently collapsible header bar and a visible-option counter on the right. If every option inside a card is hidden by `whenMode: "hide"`, the entire card collapses automatically.
+- **`bool`:** Right-aligned native checkbox.
+- **`choice`:**
+  - 1 choice: read-only button (not clickable);
+  - 2–4 choices: **segmented button bar** following the order of `choices` (placed inline beside the label when space permits, or on its own full-width row below the description);
+  - 5 or more choices: **dropdown menu button** (automatically paginated for long lists).
+- **`number`:**
+  - Up to `16,777,216` (`2^24`) steps: renders an **energy slider paired with an inline numeric input box** (click the track or drag the handle to adjust, or press Left/Right arrow keys while focused; the slider ends at the last valid step not exceeding `max`, e.g. `0` to `10` with step `3` ends at `9`);
+  - Above the step limit: omits the slider and renders a direct inline numeric box that clamps to `[min, max]` and snaps to the nearest valid step. Set `inputMode: "dialog"` to force the modal input dialog instead.
+  - `unit` is display-only (accepted if typed in the inline box) and is never included in the saved value.
+- **`text`:** Opens the modal text-entry dialog by default (`inputMode: "auto"`), or edits directly inside the card when `inputMode: "inline"` is set.
 
 An empty file, missing file, omitted `options`, or empty `options` array indicates no options. Use standard JSON without comments, duplicate properties, or trailing commas. If any option declaration or default value is invalid, the entire option declaration reports an error.
 
@@ -47,7 +72,7 @@ An empty file, missing file, omitted `options`, or empty `options` array indicat
 
 All player-facing display text fields accept either a **plain string** (backward compatible) or a **language map object** (`{ "<language-code>": "<translation>" }`):
 
-- Optional top-level fields: `name` (overrides the displayed mod name in ModDeck without altering stock `mod.rules` or player nicknames) and `description` (displays a localized description in ModDeck's right-pane overview).
+- Optional top-level fields: `name` (overrides the displayed mod name in ModDeck without altering stock `mod.rules` or player nicknames; all translations are indexed for search, and whitespace-only translations fall back to `Name` in `mod.rules`) and `description` (displays a localized overview in ModDeck; valid stock XML formatting fragments such as `<green>…</green>` or `<yellow>…</yellow>` are rendered with XML formatting, falling back to plain text on invalid XML).
 - Option-level fields: `label`, `description`, `group`, and `unit` (`number` kind only).
 - Choice display names: `choiceLabels` (`choice` kind only, optional). Maps canonical values from `choices` to either a plain string or a language map object. **The value saved to option files and presets—and returned by `ModDeckApi.Get`—is always the raw value from `choices`**, so switching UI languages never breaks player saves or presets.
 
@@ -81,10 +106,11 @@ Language codes are case-insensitive, and underscores are normalized to hyphens (
 
 Fallback resolution order:
 1. Exact match against the game's raw active language code (supports any language, including community translation mods such as `pl`, `ko`, or `es-419`).
-2. ModDeck's normalized language code (`en`, `zh-cn`, `zh-tw`, `de`, `es`, `fr`, `ja`, `pt-br`, `ru`).
-3. Primary language prefix (for example, `es-419` falls back to `es`).
-4. `en` (English).
-5. The first entry in that language map.
+2. ModDeck's normalized UI language code when non-English (`zh-cn`, `zh-tw`, `de`, `es`, `fr`, `ja`, `pt-br`, `ru`).
+3. Primary prefix of the game's raw language code (for example, `es-419` falls back to `es`).
+4. Primary prefix of ModDeck's normalized language code (for example, `zh-cn` falls back to `zh`, `pt-br` falls back to `pt`).
+5. `en` (English).
+6. The first entry in that language map.
 
 ## Declarative Rules for Pure `.rules` Mods (1.2.0+)
 
@@ -94,9 +120,9 @@ During preload, immediately after each enabled mod's own `mod.rules` `Actions` e
 
 ### 1. Value-Mapped `.rules` Action Files (`rules`)
 
-Supported on `bool` and `choice` options. `rules` is a JSON object mapping canonical option values (`"true"` / `"false"` for `bool`, or exact entries from `choices`) to a mod-relative `.rules` file path. Omitting a value or mapping it to `""` / `null` applies no extra file for that value.
+Supported on `bool` and `choice` options. `rules` is a JSON object mapping canonical option values (`"true"` / `"false"` for `bool`, or exact entries from `choices`) to a mod-relative `.rules` file path. Omitting a value or mapping it to `""` applies no extra file for that value (`null` is not accepted).
 
-Referenced files use the same standard `Actions [ ... ]` syntax as `mod.rules`, with relative `&<...>` references resolved from the file's real path. Paths must stay inside the mod root (no absolute paths, `..`, symlinks, or directory junctions). **Never name sub-rule files `mod.rules` or `mod_*.rules`**, because *Cosmoteer* recursively scans subdirectories for those filenames as mod manifests.
+Referenced files must end with `.rules` (case-insensitive), be at most `4 MiB`, and use the same standard `Actions [ ... ]` syntax as `mod.rules`, with relative `&<...>` references resolved from the file's real path. Paths must stay inside the mod root (no absolute paths, `..`, symlinks, or directory junctions). **Never name sub-rule files `mod.rules` or `mod_*.rules`**, because *Cosmoteer* recursively scans subdirectories for those filenames as mod manifests.
 
 ### 2. Direct Scalar Rule Overrides (`ruleOverride`)
 
@@ -105,9 +131,9 @@ Supported on all four option kinds (`bool`, `choice`, `number`, `text`). `ruleOv
 | Field | Required | Description |
 | --- | --- | --- |
 | `in` | Yes | Target rules path expression, identical to stock `OverrideIn` (e.g. `"<ships/terran/terran.rules>/Terran/LinearDrag"`). Must not contain line breaks or control characters. |
-| `key` | Yes | Target field identifier inside `in` (e.g. `"Coefficient"`, `"MaxAbsLinearVelocity"`). Must be a valid identifier. |
-| `map` | No | Exact mapping from canonical option values to ObjectText literals (e.g. `{ "0": "Infinity" }`). When matched, the mapped literal is emitted directly and bypasses `prefix`/`suffix`/`quote`. |
-| `prefix` / `suffix` | No | Strings prepended/appended to the raw option value (e.g. `"suffix": "%"` emits `40%` for numeric value `40`). |
+| `key` | Yes | Target field identifier inside `in` (e.g. `"Coefficient"`, `"MaxAbsLinearVelocity"`). Letters, digits, `_`, `-`, and `.` only. |
+| `map` | No | Exact mapping from canonical option values to ObjectText scalar literals (e.g. `{ "0": "Infinity" }`). When matched, the mapped literal is emitted directly and bypasses `prefix`/`suffix`/`quote`. Mapped literals cannot contain `{}`, `[]`, `;`, `//`, `/*`, or control characters. |
+| `prefix` / `suffix` | No | Strings prepended/appended to the raw option value (e.g. `"suffix": "%"` emits `40%` for numeric value `40`). When `quote` is `false`, `{}`, `[]`, `;`, `"`, `//`, `/*`, and control characters are rejected. |
 | `quote` | No | Boolean; when `true`, emits an escaped double-quoted ObjectText string. Defaults to `true` for `text` options and `false` otherwise. |
 | `when` | No | Condition object `{ "<otherOptionKey>": "<value>" \| ["<v1>", "<v2>"] }`. Runs this override only when all referenced options match. All keys and values are validated against the mod's declared options. |
 | `createIfNotExisting` / `ignoreIfNotExisting` | No | Forwarded to stock `Overrides` as `CreateIfNotExisting` / `IgnoreIfNotExisting`. |
@@ -168,10 +194,10 @@ The following optional manifest fields work for both pure `.rules` mods and C# m
 
 - **Top-level `minModDeckVersion`** (string, e.g. `"1.2.0"`): Declares the minimum ModDeck version (`Major.Minor` or `Major.Minor.Patch`). If the player's installed ModDeck is older, ModDeck highlights a warning banner in the details pane, config section, Issues filter, and diagnostics check without hiding the mod's description or options.
 - **Option-level `when` and `whenMode`**:
-  - `when`: `{ "<otherOptionKey>": "<value>" | ["<v1>", "<v2>"] }` (cannot reference itself). When unmet, declarative rules skip both `rules` and `ruleOverride` for that option, and the UI updates **live** as sliders or toggles change.
-  - `whenMode`: `"disable"` (default—keeps the row visible, dims/locks controls, and displays a localized `Requires: …` line) or `"hide"` (collapses the option row completely; if every option in a `group` is hidden, the group heading collapses automatically).
-  - If an option omits option-level `when` but only contains `ruleOverride` entries with `when`, the UI automatically applies disable-mode dimming and condition hints as well.
-- **`restartRequired`** (boolean, defaults to `true`): May be declared at the top level (default for all options) and/or overridden per option. Modified restart-required options display a compact red `! Restart required` warning; when a session edits only live options (with no enable/disable or DLL trust changes), closing ModDeck saves immediately and raises `ModDeckApi.Changed` **without prompting for a game restart**. Options with `rules` or `ruleOverride` (pre-load actions) always require a restart.
+  - `when`: `{ "<otherOptionKey>": <value> | [<v1>, <v2>] }` (cannot reference itself; values may be JSON strings, booleans, or numbers and are validated against the referenced option; **transitive chains** such as A → B → C update live together). When unmet, declarative rules skip both `rules` and `ruleOverride` for that option, and the UI updates **live** as toggles, segmented buttons, or sliders change.
+  - `whenMode`: `"disable"` (default—keeps the row visible, dims/locks controls, and displays a localized amber `Requires: …` callout) or `"hide"` (hides the option row completely; if every option inside a `group` card is hidden, the entire card collapses automatically).
+  - If an option omits option-level `when` and has no `rules`, but every `ruleOverride` entry defines `when`, the UI automatically applies disable-mode dimming and condition hints as well.
+- **`restartRequired`** (boolean, defaults to `true`): May be declared at the top level (default for all options) and/or overridden per option. Unmodified restart-required options stay uncluttered; once modified, they display a compact red `! Restart required` pill inside the card. When a session edits only live options (with no enable/disable or DLL trust changes), closing ModDeck saves immediately and raises `ModDeckApi.Changed` **without prompting for a game restart**. Options with `rules` or `ruleOverride` (pre-load actions) always require a restart.
 - **Option-level `inputMode`** (string, defaults to `"auto"`): Controls whether `number` and `text` options edit inline or open a modal input dialog:
   - `"auto"` (default): Bounded `number` options (both slider value boxes and direct-input numbers) edit **inline** right inside the card with automatic range clamping and step snapping; arbitrary `text` options open the modal text-entry dialog.
   - `"inline"`: Forces direct inline editing inside the card (for either `text` or `number`).
@@ -179,11 +205,11 @@ The following optional manifest fields work for both pure `.rules` mods and C# m
 
 ## Reading Options and Live Events from C#
 
-ModDeck configures and locks its storage root once during host initialization, so accidental calls to `ModDeckApi.Configure` from third-party assemblies cannot overwrite the host path. Third-party C# mods use `ModDeck.ModDeckApi` (`ApiVersion == 2`, `Version == "1.2.0"`):
+ModDeck configures and locks its storage root once during host initialization, so accidental calls to `ModDeckApi.Configure` from third-party assemblies cannot overwrite the host path. Third-party C# mods use `ModDeck.ModDeckApi` (`ApiVersion == 2`, `Version == "1.2.0"`). Reads are backed by an internal timestamp-and-size validated memory cache so frequent calls avoid repeated disk deserialization, and the cache invalidates automatically on save:
 
 - `Get(modId, key, fallback)`: Reads one saved string value; returns `fallback` when uninitialized, missing, or unreadable.
 - `TryGet(modId, key, out value)`: Distinguishes missing keys (`false`) from saved empty strings (`true`).
-- `GetAll(modId)`: Reads disk once and returns a fresh `IReadOnlyDictionary<string, string>` snapshot of all saved options for that mod.
+- `GetAll(modId)`: Returns a read-only `IReadOnlyDictionary<string, string>` of all saved options for that mod (served from cache when the file on disk is unchanged).
 - `Changed` event (`Action<string, IReadOnlyDictionary<string, string>>`): Raised after ModDeck verifies and commits updated options for a mod, passing `(modId, committedValues)`. Listeners are isolated—an exception in one handler is logged without breaking saving or other listeners.
 
 All public signatures use standard BCL types only, so C# mods can call and subscribe via reflection **without a compile-time reference to `ModDeck.dll`**.
@@ -268,3 +294,20 @@ string hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashD
     System.Text.Encoding.UTF8.GetBytes("sample.ui")));
 string path = System.IO.Path.Combine(root, $"options-{hash}.json");
 ```
+
+## Complete Example Mods
+
+The `examples/` directory (and GitHub Releases) ships two pure `.rules` (zero-DLL) example mods that you can use as copy-paste templates or import straight into ModDeck 1.2.0+:
+
+| Example Mod | Mod ID | Purpose & What to Reference |
+| --- | --- | --- |
+| [ModDeckShowcase (All-Controls Showcase)](examples/ModDeckShowcase/) | `moddeck.showcase` | **Complete UI control & manifest test bench.** Makes zero gameplay or save edits (writes only to a custom `ModDeckShowcaseTest` node) while exercising every 1.2.0 control and feature: native `bool` checkbox, 2–4 item segmented choice bar, 16-item paged dropdown, single-choice read-only item, integer/signed-decimal/non-divisible sliders, direct-input-only huge number, `inputMode: "dialog"` and `"inline"`, list icon & intro Logo, XML formatting, live `whenMode: "disable"` / `"hide"` with empty card collapse, mixed `restartRequired`, `minModDeckVersion`, and declarative `rules` / `ruleOverride`. |
+| [NoShipDrag (Zero Ship Drag)](examples/NoShipDrag/) | `moddeck.no_ship_drag` | **Real-world gameplay mod template.** Shows how to build a pure `.rules` mod that works standalone in stock *Cosmoteer* and automatically gains configurable options under ModDeck 1.2.0+: defaults to zero linear and angular drag for Terran ships in vanilla, and exposes 5 declarative `rules` / `ruleOverride` options in ModDeck (linear drag mode, linear damping coefficient, angular drag toggle, hard speed cap mapping `0` to `Infinity`, and optional asteroid drag removal). |
+
+## Packaging and Local Import Guidelines
+
+When distributing ZIP packages for ModDeck 1.2.0+ **Import local mod** or manual extraction:
+
+- Archives may place `mod.rules` / `moddeck.json` either directly at the ZIP root or inside a single top-level wrapper folder (e.g. `MyMod/mod.rules`, `MyMod/moddeck.json`). ModDeck 1.2.0+ automatically unwraps a single wrapper folder so `mod.rules` and `moddeck.json` always sit at the installed mod root.
+- Avoid absolute paths, `..`, and symlinks inside the archive; ModDeck extracts to an isolated temporary directory and runs the game's stock manifest validation before replacing an existing folder.
+- Keep sub-rule files referenced by `rules` in a dedicated subfolder (such as `moddeck/`) and never name them `mod.rules` or `mod_*.rules`.

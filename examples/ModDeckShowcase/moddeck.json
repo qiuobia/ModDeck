@@ -8,9 +8,9 @@
     "zh-tw": "ModDeck 全控制項測試範例"
   },
   "description": {
-    "en": "Safe pure-.rules test mod (zero DLL, no gameplay edits) that exercises every ModDeck 1.2.0 UI control and manifest feature.\n\n<green>Controls included:</green> bool checkbox, choice slider with inline captions, 16-item paged choice dropdown, single-step read-only choice, integer/decimal/non-divisible number sliders, direct-input-only huge number, regular and empty text fields.\n<yellow>1.2.0 features included:</yellow> list icon, intro Logo, XML formatting, whenMode disable (dim + lock + condition hint), whenMode hide (auto-collapsing empty group), live restartRequired: false vs restartRequired: true, minModDeckVersion, and declarative rules / ruleOverride.",
-    "zh-cn": "零侵入纯 .rules 测试模组（无 DLL，不改原版玩法或存档），一次性用满 ModDeck 1.2.0 全部 UI 控件与接入特性。\n\n<green>包含控件：</green>bool 勾选框、带行内选项胶囊的单选滑条、16 项分页下拉单选、单档只读选项、整数/负到正小数/非整除上限数值滑条、超范围纯直接输入数值、常规文本与空串文本。\n<yellow>包含 1.2.0 特性：</yellow>列表图标、简介 Logo、XML 富文本、whenMode=disable 实时置灰锁定与条件提示、whenMode=hide 隐藏与空分组自动收起、免重启与需重启混合判定、minModDeckVersion 以及声明式 rules / ruleOverride。",
-    "zh-tw": "零侵入純 .rules 測試模組（無 DLL，不改原版玩法或存檔），一次性用滿 ModDeck 1.2.0 全部 UI 控制項與接入特性。\n\n<green>包含控制項：</green>bool 勾選框、帶行內選項膠囊的單選滑條、16 項分頁下拉單選、單檔唯讀選項、整數/負到正小數/非整除上限數值滑條、超範圍純直接輸入數值、常規文字與空字串文字。\n<yellow>包含 1.2.0 特性：</yellow>列表圖示、簡介 Logo、XML 富文字、whenMode=disable 即時置灰鎖定與條件提示、whenMode=hide 隱藏與空分組自動收起、免重啟與需重啟混合判定、minModDeckVersion 以及宣告式 rules / ruleOverride。"
+    "en": "Safe pure-.rules test mod (zero DLL, no gameplay edits) that exercises every ModDeck 1.2.0 UI control and manifest feature.\n\n<green>Controls included:</green> native bool checkbox, 2–4 item segmented choice bar, 16-item paged choice dropdown, single-step read-only choice, integer/decimal/non-divisible number sliders with inline input, direct-input-only huge number, forced dialog number, and dialog/inline text fields.\n<yellow>1.2.0 features included:</yellow> collapsible frosted group cards, list icon, intro Logo, XML formatting, whenMode disable (dim + lock + amber condition hint), whenMode hide (auto-collapsing empty card), live restartRequired: false vs post-edit red restart badge, minModDeckVersion, and declarative rules / ruleOverride.",
+    "zh-cn": "零侵入纯 .rules 测试模组（无 DLL，不改原版玩法或存档），一次性用满 ModDeck 1.2.0 全部 UI 控件与接入特性。\n\n<green>包含控件：</green>原生 bool 勾选框、2–4 项分段按钮条、16 项分页下拉单选、单档只读选项、整数/负到正小数/非整除上限数值滑条与就地输入框、超范围纯直接输入数值、强制弹窗数值、常规弹窗文本与就地空串文本。\n<yellow>包含 1.2.0 特性：</yellow>可折叠磨砂分组卡片、列表图标、简介 Logo、XML 富文本、whenMode=disable 实时置灰锁定与琥珀色条件提示、whenMode=hide 隐藏与空卡片自动收起、免重启与改后红色重启警告判定、minModDeckVersion 以及声明式 rules / ruleOverride。",
+    "zh-tw": "零侵入純 .rules 測試模組（無 DLL，不改原版玩法或存檔），一次性用滿 ModDeck 1.2.0 全部 UI 控制項與接入特性。\n\n<green>包含控制項：</green>原生 bool 勾選框、2–4 項分段按鈕條、16 項分頁下拉單選、單檔唯讀選項、整數/負到正小數/非整除上限數值滑條與就地輸入框、超範圍純直接輸入數值、強制彈窗數值、常規彈窗文字與就地空字串文字。\n<yellow>包含 1.2.0 特性：</yellow>可摺疊磨砂分組卡片、列表圖示、簡介 Logo、XML 富文字、whenMode=disable 即時置灰鎖定與琥珀色條件提示、whenMode=hide 隱藏與空卡片自動收起、免重啟與改後紅色重啟警告判定、minModDeckVersion 以及宣告式 rules / ruleOverride。"
   },
   "options": [
     {
@@ -41,14 +41,14 @@
         "zh-tw": "基礎控制項與即時聯動"
       },
       "label": {
-        "en": "Mode (inline choice slider)",
-        "zh-cn": "工作模式（单选滑条 + 行内胶囊）",
-        "zh-tw": "工作模式（單選滑條 + 行內膠囊）"
+        "en": "Mode (segmented choice bar)",
+        "zh-cn": "工作模式（2–4 项分段按钮条）",
+        "zh-tw": "工作模式（2–4 項分段按鈕條）"
       },
       "description": {
-        "en": "Drag across Off / Basic / Pro to test live disable and hide dependencies without losing slider capture.",
-        "zh-cn": "依次拖动到「关闭 / 基础 / 专业」：关闭时「透明度」置灰；切到「专业」时下方隐藏分组实时展开，且拖动过程不断开滑条捕获。",
-        "zh-tw": "依序拖動到「關閉 / 基礎 / 專業」：關閉時「透明度」置灰；切到「專業」時下方隱藏分組即時展開，且拖動過程不斷開滑條捕獲。"
+        "en": "Switch between Off / Basic / Pro via the segmented button bar to test live disable and hide dependencies.",
+        "zh-cn": "依次点选「关闭 / 基础 / 专业」：选「关闭」时「透明度」实时置灰；切到「专业」时下方隐藏分组卡片实时展开。",
+        "zh-tw": "依序點選「關閉 / 基礎 / 專業」：選「關閉」時「透明度」即時置灰；切到「專業」時下方隱藏分組卡片即時展開。"
       },
       "kind": "choice",
       "choices": ["off", "basic", "pro"],
@@ -180,9 +180,9 @@
         "zh-tw": "配色方案（16 項分頁下拉）"
       },
       "description": {
-        "en": "More than 8 choices hides the inline caption strip; click the value button to open a paginated menu.",
-        "zh-cn": "超过 8 项自动不排胶囊行；点击右侧当前值按钮可测试带「上一页 / 下一页」的分页下拉菜单。",
-        "zh-tw": "超過 8 項自動不排膠囊行；點擊右側目前值按鈕可測試帶「上一頁 / 下一頁」的分頁下拉選單。"
+        "en": "5 or more choices automatically render as a dropdown button; click it to test the paginated menu.",
+        "zh-cn": "5 项及以上自动转为下拉菜单按钮；点击右侧按钮可测试带「上一页 / 下一页」的分页菜单。",
+        "zh-tw": "5 項及以上自動轉為下拉選單按鈕；點擊右側按鈕可測試帶「上一頁 / 下一頁」的分頁選單。"
       },
       "kind": "choice",
       "choices": ["p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09", "p10", "p11", "p12", "p13", "p14", "p15", "p16"],
@@ -311,9 +311,9 @@
         "zh-tw": "顯式需重啟開關（restartRequired=true）"
       },
       "description": {
-        "en": "Overrides top-level restartRequired=false. Changing only live options above saves without restart; toggling this triggers the restart prompt.",
-        "zh-cn": "覆写顶层 restartRequired=false。只改上面带绿标的项点「完成」直接免重启保存；一旦改动本项就会弹出重启确认框。",
-        "zh-tw": "覆寫頂層 restartRequired=false。只改上面帶綠標的項點「完成」直接免重啟儲存；一旦改動本項就會彈出重啟確認框。"
+        "en": "Overrides top-level restartRequired=false. Changing only live options above saves without restart; toggling this displays the red '! Restart required' pill and triggers the restart prompt.",
+        "zh-cn": "覆写顶层 restartRequired=false。只改上面免重启项点「完成」直接保存不弹重启框；一旦改动本项会在下方弹出红色「! 需重启生效」标签并在保存时弹出重启确认框。",
+        "zh-tw": "覆寫頂層 restartRequired=false。只改上面免重啟項點「完成」直接儲存不彈重啟框；一旦改動本項會在下方彈出紅色「! 需重啟生效」標籤並在儲存時彈出重啟確認框。"
       },
       "kind": "bool",
       "default": false,
