@@ -196,6 +196,210 @@ internal static partial class Test
             Options.ReadManifest(wrappedTarget).Name?.Resolve() == "嵌套包导入" &&
             File.ReadAllText(Path.Combine(wrappedTarget, "WrappedMod", "nested.txt")) == "same-name child survives unwrap",
             "unwrapped archive exposes moddeck.json at mod root and preserves same-name child directories");
+
+        // 1.3.0: macOS Finder ZIP with __MACOSX and .DS_Store unwraps cleanly and strips metadata
+        string macZip = Path.Combine(archives, "MacMod.zip");
+        string macTarget = Path.Combine(mods, "MacMod");
+        using (var file = File.Create(macZip))
+        using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
+        {
+            void AddMac(string name, string text)
+            {
+                var entry = zip.CreateEntry(name);
+                using var writer = new StreamWriter(entry.Open());
+                writer.Write(text);
+            }
+            AddMac("__MACOSX/MacMod/._mod.rules", "appledouble");
+            AddMac(".DS_Store", "finder");
+            AddMac("MacMod/.DS_Store", "finder-inner");
+            AddMac("MacMod/mod.rules", "ID = test.local.macos\nName = \"Mac Wrapped\"\nVersion = \"1.0\"\n");
+        }
+        string macInstalled = await LocalImport.InstallAsync(macZip, mods, false, folder =>
+        {
+            Check(File.Exists(Path.Combine(folder, "mod.rules")) &&
+                !Directory.Exists(Path.Combine(folder, "__MACOSX")) &&
+                !File.Exists(Path.Combine(folder, ".DS_Store")),
+                "macOS __MACOSX and .DS_Store entries are stripped before unwrapping single wrapper folder");
+            Check(Native(folder).ID == "test.local.macos", "native manifest reader accepts cleaned macOS archive");
+        });
+        Check(macInstalled == macTarget, "cleaned macOS archive installs cleanly at expected target");
+
+        // 1.3.0: Reject ZIP exceeding MaxArchiveEntries bound
+        string bombZip = Path.Combine(archives, "TooManyEntries.zip");
+        using (var file = File.Create(bombZip))
+        using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
+        {
+            for (int i = 0; i <= LocalImport.MaxArchiveEntries; i++)
+                zip.CreateEntry($"f{i}.txt");
+        }
+        await Reject<InvalidDataException>(() => LocalImport.InstallAsync(bombZip, mods, false, _ => { }),
+            "ZIP exceeding MaxArchiveEntries is rejected before extraction completes");
+
+        // Wave 1-B: Reserved Windows device names in ZIP filename and archive entries + empty path segments
+        foreach (string reserved in new[] { "CON.zip", "NUL.zip", "COM1.zip", "LPT9.zip", "aux.extra.zip" })
+            Expect<InvalidDataException>(() => LocalImport.Destination(Path.Combine(archives, reserved), mods),
+                "reject Windows reserved device name in ZIP filename " + reserved);
+
+        foreach (string unsafeName in new[] { "sub/NUL.txt", "CON", "dir/COM1.rules", "a//b.txt", "empty-dir//" })
+        {
+            string badZip = Path.Combine(archives, "unsafe-entry.zip");
+            Archive(badZip, rules, (unsafeName, "bad", 0));
+            before = Tree();
+            await Reject<InvalidDataException>(() => LocalImport.InstallAsync(badZip, mods, false, _ => { }),
+                "reject unsafe/reserved/empty-segment ZIP entry " + unsafeName);
+            Check(Tree() == before, "unsafe entry rejection leaves directory tree clean: " + unsafeName);
+        }
+
+        // Wave 1-B: Case-insensitive duplicate entries and file/directory collisions
+        string dupZip = Path.Combine(archives, "CaseCollision.zip");
+        using (var file = File.Create(dupZip))
+        using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
+        {
+            void AddRaw(string name, string text)
+            {
+                var e = zip.CreateEntry(name);
+                using var w = new StreamWriter(e.Open());
+                w.Write(text);
+            }
+            AddRaw("mod.rules", rules);
+            AddRaw("Data/a.txt", "one");
+            AddRaw("data/A.txt", "two");
+        }
+        before = Tree();
+        try
+        {
+            await LocalImport.InstallAsync(dupZip, mods, false, _ => { });
+            throw new Exception("Expected duplicate-entry rejection for case-colliding ZIP");
+        }
+        catch (InvalidDataException ex)
+        {
+            Check(ex.Message == L10n.T("error.import.duplicate-entry") && Tree() == before,
+                "case-insensitive duplicate ZIP entries are rejected with localized error and clean workspace");
+        }
+
+        string fileDirZip = Path.Combine(archives, "FileDirCollision.zip");
+        using (var file = File.Create(fileDirZip))
+        using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
+        {
+            void AddRaw(string name, string text)
+            {
+                var e = zip.CreateEntry(name);
+                using var w = new StreamWriter(e.Open());
+                w.Write(text);
+            }
+            AddRaw("mod.rules", rules);
+            AddRaw("shared", "file");
+            AddRaw("SHARED/nested.txt", "child");
+        }
+        before = Tree();
+        await Reject<InvalidDataException>(() => LocalImport.InstallAsync(fileDirZip, mods, false, _ => { }),
+            "file-vs-directory case collision inside ZIP is rejected cleanly");
+        Check(Tree() == before, "file-vs-directory collision leaves zero workspace residue");
+
+        // Wave 1-B: Overflow-safe declared size check + bounded actual byte streaming + spoofed CD CRC-32 defense
+        Expect<InvalidDataException>(() => LocalImport.AddDeclaredLength(100, long.MaxValue, 1L << 30),
+            "AddDeclaredLength rejects long-overflow wraparound");
+        Expect<InvalidDataException>(() => LocalImport.AddDeclaredLength(0, -1, 1L << 30),
+            "AddDeclaredLength rejects negative entry length");
+
+        using (var bigSrc = new MemoryStream(new byte[4096]))
+        using (var sink = new MemoryStream())
+        {
+            Expect<InvalidDataException>(() => LocalImport.CopyBounded(bigSrc, sink, new byte[512], 1024, CancellationToken.None, out _),
+                "CopyBounded aborts streaming copy when actual decompressed bytes exceed remaining budget");
+        }
+
+        string oversizedZip = Path.Combine(archives, "OversizedPayload.zip");
+        using (var file = File.Create(oversizedZip))
+        using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
+        {
+            using (var w = new StreamWriter(zip.CreateEntry("mod.rules").Open())) w.Write(rules);
+            var big = zip.CreateEntry("big.bin", CompressionLevel.SmallestSize);
+            using (var s = big.Open()) s.Write(new byte[8192]);
+        }
+        before = Tree();
+        try
+        {
+            await LocalImport.InstallAsync(oversizedZip, mods, false, _ => { }, maxUncompressedBytes: 1024);
+            throw new Exception("Expected oversized archive rejection");
+        }
+        catch (InvalidDataException ex)
+        {
+            Check(ex.Message == L10n.T("error.import.archive-too-large") && Tree() == before,
+                "archive exceeding uncompressed byte budget is rejected and workspace is cleaned");
+        }
+
+        // Spoof Central Directory uncompressed_size down to 16 bytes (.NET 10 truncates DeflateStream at CD length -> caught by CRC-32).
+        string spoofZip = Path.Combine(archives, "SpoofedBomb.zip");
+        File.Copy(oversizedZip, spoofZip, overwrite: true);
+        byte[] zipBytes = File.ReadAllBytes(spoofZip);
+        bool patchedCd = false;
+        byte[] nameBytes = System.Text.Encoding.ASCII.GetBytes("big.bin");
+        for (int i = 0; i <= zipBytes.Length - 46 - nameBytes.Length; i++)
+        {
+            if (zipBytes[i] == 0x50 && zipBytes[i + 1] == 0x4B && zipBytes[i + 2] == 0x01 && zipBytes[i + 3] == 0x02 &&
+                BitConverter.ToUInt16(zipBytes, i + 28) == nameBytes.Length &&
+                zipBytes.AsSpan(i + 46, nameBytes.Length).SequenceEqual(nameBytes))
+            {
+                BitConverter.GetBytes(16u).CopyTo(zipBytes, i + 24);
+                patchedCd = true;
+                break;
+            }
+        }
+        Check(patchedCd, "crafted spoofed-CD fixture patched Central Directory uncompressed_size");
+        File.WriteAllBytes(spoofZip, zipBytes);
+        using (var verifyZip = ZipFile.OpenRead(spoofZip))
+            Check(verifyZip.GetEntry("big.bin")!.Length == 16, "spoofed ZIP entry reports forged 16-byte header length");
+        before = Tree();
+        try
+        {
+            await LocalImport.InstallAsync(spoofZip, mods, false, _ => { }, maxUncompressedBytes: 1024);
+            throw new Exception("Expected spoofed-CD CRC-32 rejection");
+        }
+        catch (InvalidDataException ex)
+        {
+            Check(ex.Message == L10n.T("error.import.unsafe-entry") && Tree() == before,
+                "forged Central Directory truncation is caught by CRC-32 verification and cleans workspace");
+        }
+
+        // Wave 1-B: Mid-import CancellationToken aborts cleanly without touching existing install
+        using (var cts = new CancellationTokenSource())
+        {
+            cts.Cancel();
+            before = Tree();
+            await Reject<OperationCanceledException>(() => LocalImport.InstallAsync(source, mods, true, _ => { }, cts.Token),
+                "cancelled CancellationToken aborts InstallAsync cleanly");
+            Check(Tree() == before, "cancelled InstallAsync preserves existing target and leaks no staging directories");
+        }
+
+        // Wave 1-B: Target-in-use overwrite produces localized actionable IOException and preserves target
+        before = Tree();
+        using (var lockStream = new FileStream(Path.Combine(target, "payload.txt"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            try
+            {
+                await LocalImport.InstallAsync(source, mods, true, folder => _ = Native(folder));
+                throw new Exception("Expected target-in-use IOException when overwriting locked mod directory");
+            }
+            catch (IOException ex)
+            {
+                Check(ex.Message == L10n.T("error.import.target-in-use", Path.GetFileName(target)),
+                    "overwriting locked mod directory reports localized target-in-use guidance");
+            }
+        }
+        Check(Tree() == before, "failed locked-target overwrite preserves original mod files and cleans workspace");
+
+        // Wave 1-B: Stale orphan .moddeck-import-* workspaces (>1h old) are cleaned while fresh ones stay intact
+        string staleOrphan = Directory.CreateDirectory(Path.Combine(area, LocalImport.ImportWorkspacePrefix + "stale")).FullName;
+        File.WriteAllText(Path.Combine(staleOrphan, "leftover.tmp"), "old");
+        Directory.SetLastWriteTimeUtc(staleOrphan, DateTime.UtcNow.AddHours(-2));
+        string freshOrphan = Directory.CreateDirectory(Path.Combine(area, LocalImport.ImportWorkspacePrefix + "fresh")).FullName;
+        File.WriteAllText(Path.Combine(freshOrphan, "active.tmp"), "new");
+        Directory.SetLastWriteTimeUtc(freshOrphan, DateTime.UtcNow);
+        await LocalImport.InstallAsync(source, mods, true, folder => _ = Native(folder));
+        Check(!Directory.Exists(staleOrphan) && Directory.Exists(freshOrphan),
+            "import removes stale orphan .moddeck-import-* workspaces while leaving fresh workspaces untouched");
+        Directory.Delete(freshOrphan, recursive: true);
     }
 
     private static async Task CheckImportedDraft(string project, string scratch)

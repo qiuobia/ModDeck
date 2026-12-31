@@ -82,7 +82,7 @@ internal static partial class Test
             Check(L10n.Language == "zh-cn" && Field<WindowBox>("window").TitleText == "模组管理" &&
                 Field<Button>("filterButton").Text == "本地  ▾" && Field<ScrollBox>("list").Children.Count == 2,
                 "native Chinese language event retranslates an open window while retaining its source filter");
-            Check(model.Dirty && model.Snapshot("language-draft").Mods.SequenceEqual(draft.Mods) &&
+            Check(model.Dirty && model.Snapshot("language-draft").Mods.ToHashSet().SetEquals(draft.Mods) &&
                 Field<ToggleButton>("detailsToggle").IsSelected && Field<TextSearchField>("profileSearch").Text == "Alpha" &&
                 Field<Button>("sortButton").ToolTips.Text!.Contains("模组数量从少到多"),
                 "language switching preserves selections, draft, expanded details, preset query and ordering");
@@ -170,10 +170,20 @@ internal static partial class Test
                     var dTog = Field<ToggleButton>("detailsToggle").ScreenRect;
                     var dAlias = Field<Button>("aliasButton").ScreenRect;
                     var dDir = Field<Button>("folderButton").ScreenRect;
+                    var dWork = Field<Button>("workshopButton").ScreenRect;
                     Check(pSave.Left >= pTitle.Right && pSave.Right <= listPane.ScreenRect.Left + 2 &&
                         lSide.Right <= lImp.Left && lImp.Right <= lCap.Left && lTitle.Left >= lCap.Right &&
-                        dTog.Right <= dAlias.Left && dAlias.Right <= dDir.Left,
+                        dTog.Right <= dAlias.Left && dAlias.Right <= dDir.Left && dDir.Right <= dWork.Left,
                         $"[{lang}] header and detail action layout has zero overlap at {scale}x");
+
+                    var sBtn = Field<Button>("status").ScreenRect;
+                    var rBtn = Field<Button>("resetButton").ScreenRect;
+                    var tBtn = Field<Button>("trustButton").ScreenRect;
+                    var lDock = Field<SimpleBox>("listActionDock").ScreenRect;
+                    Check(Math.Abs(sBtn.Center.Y - rBtn.Center.Y) < 1f && Math.Abs(rBtn.Center.Y - tBtn.Center.Y) < 1f &&
+                        sBtn.Right < rBtn.Left && rBtn.Right < tBtn.Left &&
+                        sBtn.Left >= lDock.Left - 1f && tBtn.Right <= lDock.Right + 1f,
+                        $"[{lang}] single-row bottom bar has zero overlap at {scale}x (status={sBtn}, reset={rBtn}, trust={tBtn})");
 
                     var metaRows = detailsPane.Children.OfType<SimpleBox>().Where(r => r.Children.OfType<TextEditField>().Any()).ToArray();
                     Check(metaRows.Length >= 3 && metaRows.All(r =>
@@ -339,6 +349,27 @@ internal static partial class Test
                 "third-party moddeck.json matches community language 'pl' while preserving canonical stored choice value");
             Check(mod.Matches("Localized") && mod.Matches("多语言") && mod.Matches("Zlokalizowany"),
                 "localized third-party mod is searchable across all declared language names");
+
+            // 1.3.0: Live language switch re-sorts deck.All and re-localizes dynamic issues (minModDeckVersion)
+            string resortDirA = Directory.CreateDirectory(Path.Combine(root, "resort-a")).FullName;
+            string resortDirB = Directory.CreateDirectory(Path.Combine(root, "resort-b")).FullName;
+            File.WriteAllText(Path.Combine(resortDirA, "mod.rules"), "ID = test.resort.a\nName = \"Resort A\"\nVersion = \"1.0\"\n");
+            File.WriteAllText(Path.Combine(resortDirA, "moddeck.json"), """{"name":{"en":"Zebra Mod","zh-cn":"A 开头模组"},"minModDeckVersion":"9.9.0"}""");
+            File.WriteAllText(Path.Combine(resortDirB, "mod.rules"), "ID = test.resort.b\nName = \"Resort B\"\nVersion = \"1.0\"\n");
+            File.WriteAllText(Path.Combine(resortDirB, "moddeck.json"), """{"name":{"en":"Alpha Mod","zh-cn":"Z 结尾模组"}}""");
+            var modA = new Mod(new ModInfo(new AbsolutePath(resortDirA), ModInstallSource.User, null,
+                new ObjectTextSerializer().CreateGenericSerialReader(new OTFile(Path.Combine(resortDirA, "mod.rules"))), false), root, false, true);
+            var modB = new Mod(new ModInfo(new AbsolutePath(resortDirB), ModInstallSource.User, null,
+                new ObjectTextSerializer().CreateGenericSerialReader(new OTFile(Path.Combine(resortDirB, "mod.rules"))), false), root, false, true);
+            L10n.SetLanguage("zh-cn");
+            var resortDeck = new Deck(Path.Combine(root, "resort-state"), [modA, modB], []);
+            Check(resortDeck.All[0].Id == "test.resort.a" && resortDeck.Issues.Any(i => i.Contains("需要 ModDeck")),
+                "initial zh-cn sort orders by zh-cn display names and localizes issues in Chinese");
+            L10n.SetLanguage("en");
+            resortDeck.ResortForLanguage();
+            resortDeck.RefreshIssues();
+            Check(resortDeck.All[0].Id == "test.resort.b" && resortDeck.Issues.Any(i => i.Contains("Requires ModDeck")),
+                "live language switch re-sorts deck.All and re-localizes dynamic catalog issues into English");
         }
         finally
         {

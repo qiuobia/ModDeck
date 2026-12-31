@@ -9,18 +9,14 @@
   "ui.settings.optionCount.one": "{0} opción",
   "ui.settings.changedOptionCount": "Cambios: {0}",
   "ui.settings.enableToEdit": "Activa este mod para editar sus ajustes.",
-  "ui.settings.optionTooltip": "{0}\nPredeterminado  {1}\nOriginal  {2}",
-  "ui.settings.currentValueTooltip": "Actual  {0}\n{1}",
-  "ui.settings.choicePosition": "{0}/{1}  {2}  ▾",
   "ui.settings.numberRange": "{0}{1} – {2}{1}    Paso {3}{1}",
-  "ui.settings.sliderHint": "Haz clic o arrastra para elegir un valor. Con el foco activo, usa las flechas izquierda y derecha para ajustar con precisión.",
+  "ui.settings.sliderHint": "Arrastra para ajustar; usa ←/→ con el foco.",
   "ui.settings.introPlainTextFallback": "{0}: mostrando la descripción del mod como texto sin formato. {1}",
-  "ui.settings.liveBadge": "En vivo · Sin reinicio",
-  "ui.settings.liveTooltipLine": "Aplicación  En vivo (sin reiniciar)",
-  "ui.settings.restartTooltipLine": "Aplicación  Requiere reiniciar",
   "ui.settings.whenRequires": "Requiere: {0}",
   "ui.settings.whenCondition": "{0} = {1}",
   "ui.settings.whenOr": " / ",
   "ui.settings.whenAnd": "; ",
-  "ui.settings.restartBadge": "! Requiere reinicio"
+  "ui.settings.restartBadge": "! Requiere reinicio",
+  "ui.settings.defaultValue": "Predeterminado  {0}",
+  "ui.settings.originalValue": "Antes de editar  {0}"
 }

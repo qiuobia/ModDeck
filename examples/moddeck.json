@@ -18,6 +18,55 @@
       "default": false
     },
     {
+      "key": "barStyle",
+      "group": {
+        "en": "Interface",
+        "zh-cn": "界面"
+      },
+      "kind": "choice",
+      "choices": ["docked", "detailsFloating", "floating"],
+      "choiceLabels": {
+        "docked": {
+          "en": "Docked",
+          "zh-cn": "固定底栏"
+        },
+        "detailsFloating": {
+          "en": "Details",
+          "zh-cn": "仅详情悬浮"
+        },
+        "floating": {
+          "en": "Floating",
+          "zh-cn": "全部悬浮"
+        }
+      },
+      "label": {
+        "en": "Bottom bar style",
+        "zh-cn": "底部工具栏样式"
+      },
+      "description": {
+        "en": "Docked keeps bottom toolbars cleanly below content without overlapping; Floating uses translucent frosted glass bars.",
+        "zh-cn": "固定底栏将状态、操作与详情标签停靠在面板底部，不遮挡内容；悬浮样式使用毛玻璃浮层。"
+      },
+      "default": "docked"
+    },
+    {
+      "key": "cloudPresets",
+      "group": {
+        "en": "Presets",
+        "zh-cn": "样板"
+      },
+      "kind": "bool",
+      "label": {
+        "en": "Sync presets to Steam Cloud",
+        "zh-cn": "同步样板到 Steam 云存档"
+      },
+      "description": {
+        "en": "Automatically back up and sync presets across PCs via Steam Cloud. Only syncs mod lists and mod options; never syncs DLL trust or local paths.",
+        "zh-cn": "通过 Steam 云存档自动备份并在多台电脑间同步样板。仅同步模组列表与配置，不同步 DLL 信任和本地路径。"
+      },
+      "default": true
+    },
+    {
       "key": "autoTrustAll",
       "group": {
         "en": "Libraries",

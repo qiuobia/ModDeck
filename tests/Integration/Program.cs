@@ -214,20 +214,29 @@ internal static partial class Test
         var localYaml = new ModData(yaml.Info);
         Check(Entry.GameplaySetsCompatible(new HashSet<ModData> { localYaml }, Array.Empty<ModData>()), "local or different-version YAML loader is also compatible");
         Check(Entry.GameplaySetsCompatible(new HashSet<ModData> { loaderData, extraData }, new HashSet<ModData> { localYaml, extraData }), "different YAML versions on both sides remain compatible when other gameplay mods match");
-        Check(manager.Id == Entry.Id && manager.Specs.Length == 2 && manager.Name.Contains("ModDeck") && manager.Info.IsCompatibleWithGameVersion(), "native mod.rules, game version and options");
+        Check(manager.Id == Entry.Id && manager.Specs.Length == 4 && manager.Name.Contains("ModDeck") && manager.Info.IsCompatibleWithGameVersion(), "native mod.rules, game version and options");
         var initial = new HashSet<AbsolutePath> { manager.Folder, yaml.Folder, original.Folder, new(Path.Combine(scratch,"unknown")) };
         var deck = new Deck(root, [manager, yaml, extra, original], initial);
-        Check(!deck.Dirty && !deck.Compact && !manager.Values.ContainsKey("showIds"), "default single-line list");
+        Check(!deck.Dirty && !deck.Compact && deck.CloudPresets && deck.BarStyle == "docked" && !deck.ListBarFloating && !deck.DetailsBarFloating && !manager.Values.ContainsKey("showIds"), "default single-line list, cloud presets on, and docked bottom bars");
         Check(manager.Info.Version == typeof(Deck).Assembly.GetName().Version?.ToString(3) && manager.Info.Author == "阡陌", "native manifest and DLL version match, credit retained");
         Check(deck.SelectedCount == 3 && deck.ProfileCount(new("空白", [], new())) == 2, "load count includes pinned mods and excludes unrecognized entries");
         Check(manager.ConfigExpanded && !manager.IntroExpanded && original.IntroExpanded, "initial folding follows the presence of settings");
         manager.IntroExpanded = true;
         manager.ConfigExpanded = false;
         deck.Select(new("旧版样板", [manager.Id, original.Id], new() { [manager.Id] = new() { ["showIds"] = "true", ["compact"] = "true" } }));
-        Check(deck.Compact && !deck.Snapshot("更新").Options[manager.Id].ContainsKey("showIds"), "legacy preset skips retired display preference but applies other options");
+        Check(deck.Compact && !deck.Snapshot("更新").Options[manager.Id].ContainsKey("showIds") && !deck.Snapshot("更新").Options[manager.Id].ContainsKey(Deck.CloudPresetsKey), "legacy preset skips retired display preference and excludes cloudPresets from snapshot");
         Check(deck.Edited == 1 && manager.ChangedOptions == 1 && !deck.PlanClose(trust).NeedsRestart, "only compact mode is changed without restart");
         deck.Reset();
-        Check(manager.IntroExpanded && !manager.ConfigExpanded && original.ConfigExpanded && !deck.Compact, "folds independent per mod, resetting draft keeps fold state");
+        Check(manager.IntroExpanded && !manager.ConfigExpanded && original.ConfigExpanded && !deck.Compact && deck.CloudPresets, "folds independent per mod, resetting draft keeps fold state");
+        var cloudSpec = manager.Specs.Single(s => s.Key == Deck.CloudPresetsKey);
+        manager.Set(cloudSpec, "false");
+        Check(!deck.CloudPresets && !deck.PlanClose(trust).NeedsRestart, "cloudPresets toggle edits without restart");
+        var presetWithCloud = new Profile("云同步开关样板", [manager.Id, original.Id], new() { [manager.Id] = new() { [Deck.CloudPresetsKey] = "true", ["compact"] = "true" } });
+        deck.ValidateInstalledPresetEntries(presetWithCloud);
+        deck.Select(presetWithCloud);
+        Check(deck.Compact && !deck.CloudPresets && !deck.Snapshot("云检查").Options[manager.Id].ContainsKey(Deck.CloudPresetsKey), "selecting preset ignores cloudPresets and preserves local toggle draft");
+        deck.Reset();
+        Check(deck.CloudPresets && !deck.Compact && !deck.Dirty, "reset restores cloudPresets default");
         Check(manager.IconPath == null && original.IconPath == null, "no author icon inferred from the install source");
         deck.Toggle(manager, false); deck.Toggle(yaml, false);
         Check(manager.On && yaml.On, "manager and loader pinned");
@@ -305,10 +314,14 @@ internal static partial class Test
         Check(ModDeckApi.Get(manager.Id, "compact", "false") == "true", "public option API");
         deck.ReloadProfiles();
         Check(deck.Previous!.Mods.Contains(original.Id) && !deck.Previous.Mods.Contains(extra.Id), "previous profile saved");
-        Apply.Verify(settings, deck.Enabled(), deck);
+        Apply.Verify(settings, deck.Enabled(), deck, new HashSet<Library> { lib });
         Check(Directory.EnumerateFiles(Path.Combine(root, "History/Backups"), "settings.rules", SearchOption.AllDirectories).Any(f => File.ReadAllBytes(f).SequenceEqual(old)), "backup bytes");
+        Check(!deck.Dirty && deck.Compact && Settings.EnabledMods.SetEquals(deck.Initial), "apply commits baseline on deck");
+        manager.Set(manager.Specs.Single(s => s.Key == "compact"), "false");
+        Check(deck.Dirty && !deck.Compact, "subsequent edit marks committed deck dirty");
         deck.Reset();
-        Check(!deck.Dirty && !deck.Compact, "reset draft");
+        Check(!deck.Dirty && deck.Compact, "reset draft restores committed baseline");
+        original = new Mod(original, true);
         var alt = Fixture(original.Id, false, workshop: "123456789");
         Check(alt.Source == "工坊" && alt.Matches("Steam 创意工坊") && original.SourceLabel == "本地", "Steam and local sources searchable separately");
         var copies = new Deck(root, [original, alt], [original.Folder]);
@@ -435,7 +448,7 @@ internal static partial class Test
         File.SetLastWriteTimeUtc(Path.Combine(ui.Store.Folder, "Alpha.yaml"), DateTime.UtcNow.AddMinutes(-10));
         ui.History.Save(ui.Snapshot("上次应用前"), false);
         ui.ReloadProfiles();
-        CheckWidgets(ui, sample, Path.GetFullPath(Path.Combine(ResolveGameBin(project), "../Data")));
+        CheckWidgets(ui, sample, manager, Path.GetFullPath(Path.Combine(ResolveGameBin(project), "../Data")));
         CheckThirdPartyApiAndUiControls(scratch);
         CheckLocalization(sample, original, manager, Path.Combine(scratch, "localization-ui"));
         CheckWorkshopMenus(original, sample, Path.Combine(scratch, "workshop-ui"));
@@ -449,7 +462,184 @@ internal static partial class Test
         CheckImportedDraft(project, scratch).GetAwaiter().GetResult();
         CheckMultiplayerR2R(publishedLoader, yaml.Info, extra.Info);
         CheckPresetSync(project, scratch).GetAwaiter().GetResult();
+        CheckCoreHostHardening(scratch, root, trust, loader, manager, yaml);
         CheckDeclarativeRules(scratch, root);
+        CloudPresetsTests.Run(scratch, Check);
+    }
+
+    private static void CheckCoreHostHardening(string scratch, string root, Trust trust, Type loader, Mod manager, Mod yaml)
+    {
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
+        var loadLibsForMod = loader.GetMethod("LoadLibsForMod", flags)!;
+        var yamlSeen = (Dictionary<AbsolutePath, HashSet<Guid>>)loader.GetField("EncounteredLibraries", flags)!.GetValue(null)!;
+        var yamlFiles = (Dictionary<Guid, (string File, bool Duplicate, bool Consented, bool FromFolder, string? Error)>)loader.GetField("LibraryFiles", flags)!.GetValue(null)!;
+
+        // 1. P0#6: Trust.Commit succeeds after same-session mod update (new DLL / replaced MVID) AND uninstall+reinstall to another folder (same MVID)
+        var yamlRollback = trust.RollbackPoint();
+        try
+        {
+            // 1a. Real LoadLibsForMod already scanned updateDir; adding a new DLL in the same session triggers rescan & trust
+            string updateDir = Directory.CreateDirectory(Path.Combine(scratch, "trust-update-mod")).FullName;
+            string updateRules = Path.Combine(updateDir, "mod.rules");
+            File.WriteAllText(updateRules, "ID = test.trust.update\nName = \"Trust Update\"\nVersion = \"1.0\"\n");
+            File.Copy(typeof(System.Net.Http.HttpClient).Assembly.Location, Path.Combine(updateDir, "plugin.dll"), overwrite: true);
+            var updateInfo = new ModInfo(new AbsolutePath(updateDir), ModInstallSource.User, null,
+                new ObjectTextSerializer().CreateGenericSerialReader(new OTFile(updateRules)), false);
+            loadLibsForMod.Invoke(null, [updateInfo]);
+            File.Copy(typeof(System.IO.Compression.ZipFile).Assembly.Location, Path.Combine(updateDir, "plugin_v2.dll"), overwrite: true);
+            var updatedMod = new Mod(updateInfo, root, true, true);
+            var updateDeck = new Deck(root, [new Mod(manager, true), new Mod(yaml, true), updatedMod],
+                [manager.Folder, yaml.Folder, updatedMod.Folder]);
+            var updatedV2 = updatedMod.Libraries.Single(l => l.Name == "plugin_v2.dll");
+            trust.Stage(updateDeck, updatedMod.Libraries.Select(l => (updatedMod, l)).ToArray());
+            trust.Commit(updateDeck, trust.Grants(updateDeck));
+            Check(updatedMod.Libraries.All(l => trust.Trusted(updatedMod, l)) && trust.Trusted(updatedMod, updatedV2),
+                "Trust.Commit rescans an already-seen mod folder when a new DLL is added in the same session");
+
+            // 1b. Same-path MVID replacement: EncounteredLibraries/LibraryFiles hold stale MVID at same path -> cleaned & rescanned
+            string replaceDir = Directory.CreateDirectory(Path.Combine(scratch, "trust-replace-mod")).FullName;
+            string replaceRules = Path.Combine(replaceDir, "mod.rules");
+            File.WriteAllText(replaceRules, "ID = test.trust.replace\nName = \"Trust Replace\"\nVersion = \"1.0\"\n");
+            string replaceDll = Path.Combine(replaceDir, "plugin.dll");
+            File.Copy(typeof(System.Net.Sockets.Socket).Assembly.Location, replaceDll, overwrite: true);
+            var replaceInfo = new ModInfo(new AbsolutePath(replaceDir), ModInstallSource.User, null,
+                new ObjectTextSerializer().CreateGenericSerialReader(new OTFile(replaceRules)), false);
+            Guid staleMvid = Guid.NewGuid();
+            yamlSeen[replaceInfo.Folder] = [staleMvid];
+            yamlFiles[staleMvid] = (replaceDll, false, false, false, null);
+            var replacedMod = new Mod(replaceInfo, root, true, true);
+            var replaceDeck = new Deck(root, [new Mod(manager, true), new Mod(yaml, true), replacedMod],
+                [manager.Folder, yaml.Folder, replacedMod.Folder]);
+            var replacedLib = replacedMod.Libraries.Single();
+            trust.Stage(replaceDeck, [(replacedMod, replacedLib)]);
+            trust.Commit(replaceDeck, trust.Grants(replaceDeck));
+            Check(trust.Trusted(replacedMod, replacedLib) && !yamlFiles.ContainsKey(staleMvid),
+                "Trust.Commit clears stale MVID for same-path replaced DLL and trusts the new MVID");
+
+            // 1c. Uninstall from oldDir (gone from disk) and reinstall exact same DLL MVID into newDir
+            string oldDir = Path.Combine(scratch, "trust-move-old-deleted");
+            string newDir = Directory.CreateDirectory(Path.Combine(scratch, "trust-move-new")).FullName;
+            string newRules = Path.Combine(newDir, "mod.rules");
+            File.WriteAllText(newRules, "ID = test.trust.move\nName = \"Trust Move\"\nVersion = \"1.0\"\n");
+            File.Copy(typeof(System.Text.RegularExpressions.Regex).Assembly.Location, Path.Combine(newDir, "moved.dll"), overwrite: true);
+            var newInfo = new ModInfo(new AbsolutePath(newDir), ModInstallSource.Workshop, "3999999999",
+                new ObjectTextSerializer().CreateGenericSerialReader(new OTFile(newRules)), false);
+            var movedMod = new Mod(newInfo, root, true, true);
+            var movedLib = movedMod.Libraries.Single();
+            var oldFolderPath = new AbsolutePath(oldDir);
+            yamlSeen[oldFolderPath] = [movedLib.Id];
+            yamlFiles[movedLib.Id] = (Path.Combine(oldDir, "moved.dll"), false, false, false, null);
+            var moveDeck = new Deck(root, [new Mod(manager, true), new Mod(yaml, true), movedMod],
+                [manager.Folder, yaml.Folder, movedMod.Folder]);
+            trust.Stage(moveDeck, [(movedMod, movedLib)]);
+            trust.Commit(moveDeck, trust.Grants(moveDeck));
+            Check(trust.Trusted(movedMod, movedLib),
+                "Trust.Commit clears deleted-path duplicate entry and trusts a mod moved to another folder");
+        }
+        finally
+        {
+            yamlRollback();
+        }
+
+        // 2. P0#7: Single outdated saved option or corrupt options JSON falls back to defaults without bricking mod Specs UI
+        string staleOptRoot = Path.Combine(scratch, "stale-opt-root");
+        string staleModDir = Directory.CreateDirectory(Path.Combine(scratch, "stale-opt-mod")).FullName;
+        string staleModRules = Path.Combine(staleModDir, "mod.rules");
+        File.WriteAllText(staleModRules, "ID = test.stale.opts\nName = \"Stale Opts\"\nVersion = \"1.0\"\n");
+        File.WriteAllText(Path.Combine(staleModDir, "moddeck.json"), """
+            {"options":[
+              {"key":"mode","kind":"choice","choices":["a","b"],"default":"a"},
+              {"key":"level","kind":"number","min":1,"max":10,"step":1,"default":5}
+            ]}
+            """);
+        Options.Write(staleOptRoot, "test.stale.opts", new() { ["mode"] = "removed_choice", ["level"] = "7" });
+        var staleInfo = new ModInfo(new AbsolutePath(staleModDir), ModInstallSource.User, null,
+            new ObjectTextSerializer().CreateGenericSerialReader(new OTFile(staleModRules)), false);
+        var staleMod = new Mod(staleInfo, staleOptRoot, true, true);
+        var staleDeck = new Deck(staleOptRoot, [staleMod], [staleMod.Folder]);
+        Check(staleMod.Problem == null && staleMod.Specs.Length == 2 &&
+            staleMod.Values["mode"] == "a" && staleMod.Values["level"] == "7" &&
+            staleMod.OptionWarnings.Count == 1 && staleDeck.Issues.Count >= 1,
+            "single outdated saved option value falls back to default without locking out mod config UI");
+        File.WriteAllText(Options.FileFor(staleOptRoot, "test.stale.opts"), "{");
+        staleMod.ReloadSavedOptions(staleOptRoot);
+        Check(staleMod.Specs.Length == 2 && staleMod.Values["mode"] == "a" && staleMod.Values["level"] == "5" &&
+            staleMod.OptionWarnings.Count >= 1,
+            "corrupt options JSON falls back to defaults on ReloadSavedOptions without keeping stale values");
+
+        // 3. P1: Apply.Run commits deck baseline before Restart (so restart failure stays retryable),
+        //    rapid consecutive saves never collide on backup dir, and rollback invalidates ModDeckApi & ProfileStore caches.
+        string applyRoot = Path.Combine(scratch, "apply-hardening-root");
+        string applySettings = Path.Combine(scratch, "apply-hardening-settings.rules");
+        var prevRoot = ModDeckApi.ConfiguredRoot;
+        var prevEnabled = new HashSet<AbsolutePath>(Settings.EnabledMods);
+        try
+        {
+            ModDeckApi.ConfigureForTests(applyRoot, locked: false);
+            var applyMgr = new Mod(manager.Info, applyRoot, true, true);
+            var applyYaml = new Mod(yaml.Info, applyRoot, true, true);
+            var applyExtra = new Mod(staleInfo, applyRoot, false, true);
+            var startEnabled = new HashSet<AbsolutePath> { applyMgr.Folder, applyYaml.Folder };
+            Settings.EnabledMods = new(startEnabled);
+            void SaveApplySettings()
+            {
+                var file = new OTFile();
+                var writer = new ObjectTextSerializer().GetGenericWriterForPath(file, "GameSettings");
+                writer.WriteToPath("EnabledMods", Settings.EnabledMods);
+                loader.GetMethod("SettingsWritePostfix", flags)!.Invoke(null, [writer]);
+                file.Format(OTFormatters.HumanReadable);
+                file.SaveAs(applySettings);
+            }
+            SaveApplySettings();
+
+            var applyDeck = new Deck(applyRoot, [applyMgr, applyYaml, applyExtra], new(startEnabled));
+            applyDeck.Toggle(applyExtra, true);
+            Expect<IOException>(() => Apply.Run(applyDeck, trust, applySettings,
+                () => Settings.EnabledMods, v => Settings.EnabledMods = v, SaveApplySettings,
+                () => throw new InvalidOperationException("simulated restart error")),
+                "restart failure throws IOException after verified save");
+            Check(Apply.RestartPending && !applyDeck.Dirty && !applyDeck.CanApply(trust) &&
+                Settings.EnabledMods.SetEquals(applyDeck.Initial),
+                "verified save commits deck baseline before restart so retries never hit enabled-list-changed");
+
+            // Rapid back-to-back saves create distinct backup directories without File.Copy collision
+            var compactSpec = applyMgr.Specs.Single(s => s.Key == "compact");
+            applyMgr.Set(compactSpec, "true");
+            Apply.Run(applyDeck, trust, applySettings, () => Settings.EnabledMods, v => Settings.EnabledMods = v, SaveApplySettings);
+            applyMgr.Set(compactSpec, "false");
+            Apply.Run(applyDeck, trust, applySettings, () => Settings.EnabledMods, v => Settings.EnabledMods = v, SaveApplySettings);
+            Check(Directory.GetDirectories(Path.Combine(applyRoot, "History", "Backups")).Length >= 3,
+                "rapid consecutive Apply.Run calls create unique UTC+GUID backup folders without collision");
+
+            // Rollback atomically restores options and invalidates ModDeckApi ReadCache
+            Check(ModDeckApi.Get(applyMgr.Id, "compact", "missing") == "false", "seed ModDeckApi ReadCache before failing apply");
+            applyMgr.Set(compactSpec, "true");
+            Expect<IOException>(() => Apply.Run(applyDeck, trust, applySettings,
+                () => Settings.EnabledMods, v => Settings.EnabledMods = v, () => throw new IOException("save fail after options write")),
+                "failing save rolls back options");
+            Check(ModDeckApi.Get(applyMgr.Id, "compact", "missing") == "false",
+                "Apply.Run rollback restores options atomically and invalidates ModDeckApi ReadCache");
+        }
+        finally
+        {
+            Settings.EnabledMods = prevEnabled;
+            ModDeckApi.ConfigureForTests(prevRoot, locked: false);
+        }
+
+        // 4. P1: GameLanguage.Sync safely handles unknown s_curLang without throwing InvalidOperationException
+        string? prevCurLang = Cosmoteer.Localization.Strings.s_curLang;
+        try
+        {
+            Cosmoteer.Localization.Strings.s_curLang = "unknown-custom-lang-xyz";
+            GameLanguage.Sync();
+            Check(L10n.RawLanguage == "unknown-custom-lang-xyz" && L10n.Language == "en",
+                "GameLanguage.Sync reads Strings.s_curLang directly without crashing on unlisted language IDs");
+        }
+        finally
+        {
+            Cosmoteer.Localization.Strings.s_curLang = prevCurLang;
+            GameLanguage.Sync();
+        }
     }
 
     private static void CheckDeclarativeRules(string scratch, string root)
@@ -654,5 +844,139 @@ internal static partial class Test
         var logged = new List<string>();
         bool applied = DeclarativeRules.Apply(LoadPureMod(), new OTFile(Paths.RulesFile), root, logged.Add);
         Check(!applied && logged.Count == 1, "broken moddeck.json logs error and preserves stock pre-load startup");
+
+        // Case 6: Transitive when chain A -> B -> C gates downstream ruleOverride
+        File.WriteAllText(Path.Combine(modDir, "moddeck.json"), """
+            {
+              "options": [
+                { "key": "a", "kind": "bool", "default": false },
+                { "key": "b", "kind": "choice", "choices": ["off", "pro"], "default": "off", "when": { "a": true } },
+                {
+                  "key": "c",
+                  "kind": "number",
+                  "min": 50,
+                  "max": 300,
+                  "step": 25,
+                  "default": 125,
+                  "when": { "b": "pro" },
+                  "ruleOverride": {
+                    "in": "<ships/terran/terran.rules>/Terran",
+                    "key": "MaxAbsLinearVelocity"
+                  }
+                }
+              ]
+            }
+            """);
+        Options.Write(root, "test.declarative.drag", new() { ["a"] = "false", ["b"] = "pro", ["c"] = "125" });
+        var rulesChainOff = new OTFile(Paths.RulesFile);
+        var chainModOff = LoadPureMod();
+        bool chainOffApplied = DeclarativeRules.Apply(chainModOff, rulesChainOff, root);
+        float capChainOff = ser.CreateGenericSerialReader(rulesChainOff).ReadFromPath<float>("<ships/terran/terran.rules>/Terran/MaxAbsLinearVelocity");
+        Options.Write(root, "test.declarative.drag", new() { ["a"] = "true", ["b"] = "pro", ["c"] = "125" });
+        var rulesChainOn = new OTFile(Paths.RulesFile);
+        bool chainOnApplied = DeclarativeRules.Apply(LoadPureMod(), rulesChainOn, root);
+        float capChainOn = ser.CreateGenericSerialReader(rulesChainOn).ReadFromPath<float>("<ships/terran/terran.rules>/Terran/MaxAbsLinearVelocity");
+        Check(chainOffApplied && chainOnApplied && Math.Abs(capChainOff - 125f) > 1f && Math.Abs(capChainOn - 125f) < 1e-4f,
+            "declarative rules enforce transitive when chains (A -> B -> C)");
+
+        // Case 7: Per-option exception isolation keeps remaining options running and records Diagnostics
+        DeclarativeRules.ClearDiagnosticsForTests();
+        File.WriteAllText(Path.Combine(modDir, "moddeck.json"), """
+            {
+              "options": [
+                {
+                  "key": "badOpt",
+                  "kind": "number",
+                  "min": 1,
+                  "max": 10,
+                  "step": 1,
+                  "default": 5,
+                  "ruleOverride": {
+                    "in": "<ships/terran/terran.rules>/Terran/NonExistentSectionForTest",
+                    "key": "Foo"
+                  }
+                },
+                {
+                  "key": "goodOpt",
+                  "kind": "number",
+                  "min": 50,
+                  "max": 300,
+                  "step": 25,
+                  "default": 175,
+                  "ruleOverride": {
+                    "in": "<ships/terran/terran.rules>/Terran",
+                    "key": "MaxAbsLinearVelocity"
+                  }
+                }
+              ]
+            }
+            """);
+        Options.Write(root, "test.declarative.drag", new() { ["badOpt"] = "5", ["goodOpt"] = "175" });
+        var isoLogs = new List<string>();
+        var rulesIso = new OTFile(Paths.RulesFile);
+        bool isoResult = DeclarativeRules.Apply(LoadPureMod(), rulesIso, root, isoLogs.Add);
+        float capIso = ser.CreateGenericSerialReader(rulesIso).ReadFromPath<float>("<ships/terran/terran.rules>/Terran/MaxAbsLinearVelocity");
+        Check(!isoResult && Math.Abs(capIso - 175f) < 1e-4f &&
+            DeclarativeRules.Diagnostics.Any(d => d.Contains("badOpt", StringComparison.Ordinal)),
+            "declarative rules isolate per-option exceptions so subsequent options still apply and record Diagnostics");
+        DeclarativeRules.ClearDiagnosticsForTests();
+
+        // Case 8: Lexical & OTFieldNode injection guards (invalid key chars, &<...> reference, ? void)
+        File.WriteAllText(Path.Combine(modDir, "moddeck.json"), """
+            {
+              "options": [
+                { "key": "badKey", "kind": "number", "min": 1, "max": 10, "step": 1, "default": 5,
+                  "ruleOverride": { "in": "<ships/terran/terran.rules>/Terran", "key": "Bad-Key" } }
+              ]
+            }
+            """);
+        Expect<InvalidDataException>(() => Options.ReadManifest(modDir), "ruleOverride key rejects hyphen '-'");
+        File.WriteAllText(Path.Combine(modDir, "moddeck.json"), """
+            {
+              "options": [
+                { "key": "numKey", "kind": "number", "min": 1, "max": 10, "step": 1, "default": 5,
+                  "ruleOverride": { "in": "<ships/terran/terran.rules>/Terran", "key": "123.45" } }
+              ]
+            }
+            """);
+        Expect<InvalidDataException>(() => Options.ReadManifest(modDir), "ruleOverride key requires at least one ASCII letter or '_'");
+        File.WriteAllText(Path.Combine(modDir, "moddeck.json"), """
+            {
+              "options": [
+                { "key": "rawText", "kind": "text", "default": "100",
+                  "ruleOverride": { "in": "<ships/terran/terran.rules>/Terran", "key": "MaxAbsLinearVelocity", "quote": false } }
+              ]
+            }
+            """);
+        foreach (string dangerous in new[] { "&<ships/terran/terran.rules>/Terran", "?" })
+        {
+            Options.Write(root, "test.declarative.drag", new() { ["rawText"] = dangerous });
+            var injLogs = new List<string>();
+            bool injApplied = DeclarativeRules.Apply(LoadPureMod(), new OTFile(Paths.RulesFile), root, injLogs.Add);
+            Check(!injApplied && injLogs.Count == 1, $"ruleOverride quote=false rejects injection token '{dangerous}'");
+        }
+        DeclarativeRules.ClearDiagnosticsForTests();
+
+        // Case 9: Referenced .rules file without Actions block logs localized warning cleanly
+        string emptyActionsRules = Path.Combine(subDir, "no_actions.rules");
+        File.WriteAllText(emptyActionsRules, "Comment = \"no actions block\"\n");
+        File.WriteAllText(Path.Combine(modDir, "moddeck.json"), """
+            {
+              "options": [
+                {
+                  "key": "emptyRule",
+                  "kind": "bool",
+                  "default": true,
+                  "rules": { "true": "moddeck/no_actions.rules" }
+                }
+              ]
+            }
+            """);
+        Options.Write(root, "test.declarative.drag", new() { ["emptyRule"] = "true" });
+        var missingActLogs = new List<string>();
+        bool missingActOk = DeclarativeRules.Apply(LoadPureMod(), new OTFile(Paths.RulesFile), root, missingActLogs.Add);
+        Check(missingActOk && missingActLogs.Count == 1 && missingActLogs[0].Contains("no_actions.rules", StringComparison.Ordinal),
+            "referenced .rules file missing Actions block logs localized warning cleanly");
+        DeclarativeRules.ClearDiagnosticsForTests();
     }
 }

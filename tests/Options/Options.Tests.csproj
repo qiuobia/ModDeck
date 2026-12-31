@@ -7,6 +7,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/Core/BoundedFileCache.cs" Link="BoundedFileCache.cs" />
     <Compile Include="../../src/Core/Options.cs" Link="Options.cs" />
     <Compile Include="../../src/Core/OptionScale.cs" Link="OptionScale.cs" />
     <Compile Include="../../src/Core/L10n.cs" Link="L10n.cs" />

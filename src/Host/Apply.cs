@@ -47,7 +47,22 @@ internal static class Apply
             ? null : deck.Snapshot(Deck.HistoryName, before: true);
         var rollback = trust?.RollbackPoint();
         var edited = deck.All.Where(m => m.On && m.Edited).ToArray();
-        var backup = Path.Combine(deck.Root, "History", "Backups", DateTime.Now.ToString("yyyyMMdd-HHmmss-fffffff", CultureInfo.InvariantCulture));
+        bool cloudPresetsJustEnabled = false;
+        for (int i = 0; i < edited.Length; i++)
+        {
+            var mod = edited[i];
+            if (mod.Id == Entry.Id &&
+                mod.Original.TryGetValue(Deck.CloudPresetsKey, out string? oldCloud) &&
+                string.Equals(oldCloud, "false", StringComparison.OrdinalIgnoreCase) &&
+                mod.Values.TryGetValue(Deck.CloudPresetsKey, out string? newCloud) &&
+                string.Equals(newCloud, "true", StringComparison.OrdinalIgnoreCase))
+            {
+                cloudPresetsJustEnabled = true;
+                break;
+            }
+        }
+        var backup = Path.Combine(deck.Root, "History", "Backups",
+            $"{DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture)}-{Guid.NewGuid().ToString("N")[..8]}");
         Directory.CreateDirectory(backup);
         var toRestore = new Stack<(string File,string? Backup)>();
         string? Copy(string path)
@@ -72,11 +87,16 @@ internal static class Apply
                 toRestore.Push((dest,old));
             }
             if (previous != null) deck.History.Save(previous, overwrite: true);
-            else if (oldHistory != null) deck.History.Delete(Deck.HistoryName);
+            else if (oldHistory != null)
+            {
+                File.Delete(history);
+                ProfileStore.InvalidateCache(history);
+            }
             toRestore.Push((history, oldHistory));
             if (oldLegacyHistory != null)
             {
                 File.Delete(legacyHistory);
+                ProfileStore.InvalidateCache(legacyHistory);
                 toRestore.Push((legacyHistory, oldLegacyHistory));
             }
             if (grants.Count > 0) trust!.Commit(deck, grants);
@@ -84,7 +104,7 @@ internal static class Apply
             toRestore.Push((settings,oldSettings));
             save();
             Verify(settings, enabled, deck, grants);
-            CatalogCache.Game.MarkUserDataDirty();
+            CatalogCache.Game.MarkUserDataDirty(UserDataDirtyFlags.Options | UserDataDirtyFlags.Profiles);
             PruneOldBackupsAsync(Path.Combine(deck.Root, "History", "Backups"));
         }
         catch (Exception e)
@@ -98,15 +118,27 @@ internal static class Apply
                 {
                     if (copy == null) File.Delete(file);
                     else if (!File.Exists(file) || !File.ReadAllBytes(file).AsSpan().SequenceEqual(File.ReadAllBytes(copy)))
-                        File.Copy(copy,file,true);
+                        AtomicFile.CopyAtomic(copy, file, flushToDisk: true);
+                    ModDeckApi.InvalidateCache(file);
+                    ProfileStore.InvalidateCache(file);
                 }
                 catch { failed.Add(Path.GetFileName(file)); }
             }
             if (failed.Count != 0) throw new IOException(L10n.T("error.apply.restore-incomplete", string.Join(L10n.T("ui.action.compatibility.separator"), failed), backup, e.Message), e);
             throw;
         }
+        deck.CommitApplied(enabled);
         foreach (var mod in edited)
             ModDeckApi.NotifyChanged(mod.Id, mod.Values, ex => Logger.Log($"[ModDeck] OptionsChanged listener error for {mod.Id}: {ex}"));
+        if (cloudPresetsJustEnabled)
+        {
+            var res = CloudPresets.Sync(deck.Store, deck.Root, enabled: true);
+            if (res.LocalChanged)
+            {
+                deck.ReloadProfiles();
+                CatalogCache.Game.MarkUserDataDirty(UserDataDirtyFlags.Profiles);
+            }
+        }
         // Restart failures must not undo a verified save. Keep the UI alive for retry.
         if (!needsRestart) return;
         RestartPending = true;

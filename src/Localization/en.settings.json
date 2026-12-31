@@ -9,18 +9,14 @@
   "ui.settings.optionCount.one": "{0} option",
   "ui.settings.changedOptionCount": "{0} changed",
   "ui.settings.enableToEdit": "Enable this mod to edit its settings.",
-  "ui.settings.optionTooltip": "{0}\nDefault  {1}\nOriginal  {2}",
-  "ui.settings.currentValueTooltip": "Current  {0}\n{1}",
-  "ui.settings.choicePosition": "{0}/{1}  {2}  ▾",
   "ui.settings.numberRange": "{0}{1} – {2}{1}    Step {3}{1}",
-  "ui.settings.sliderHint": "Click or drag to select a value. When focused, use the left/right arrow keys to fine-tune.",
+  "ui.settings.sliderHint": "Drag to adjust; use ←/→ when focused.",
   "ui.settings.introPlainTextFallback": "{0}: displaying the mod description as plain text. {1}",
-  "ui.settings.liveBadge": "Live · No restart",
-  "ui.settings.liveTooltipLine": "Applies  Live (no restart)",
-  "ui.settings.restartTooltipLine": "Applies  Restart required",
   "ui.settings.whenRequires": "Requires: {0}",
   "ui.settings.whenCondition": "{0} = {1}",
   "ui.settings.whenOr": " / ",
   "ui.settings.whenAnd": "; ",
-  "ui.settings.restartBadge": "! Restart required"
+  "ui.settings.restartBadge": "! Restart required",
+  "ui.settings.defaultValue": "Default  {0}",
+  "ui.settings.originalValue": "Before edit  {0}"
 }

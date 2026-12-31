@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/Core/BoundedFileCache.cs" Link="Core/BoundedFileCache.cs" />
     <Compile Include="../../src/Core/Profiles.cs" Link="Core/Profiles.cs" />
     <Compile Include="../../src/Core/L10n.cs" Link="Core/L10n.cs" />
     <EmbeddedResource Include="../../src/Localization/*.json" LogicalName="ModDeck.Localization.%(Filename)%(Extension)" />

@@ -111,7 +111,6 @@
   "log.entry.missingMenuEntry": "Could not find mod button entry on {0}.",
   "log.entry.preloadHookFailed": "Could not schedule startup preload; will load on open. {0}",
   "log.entry.keepYamlMetadata": "Keeping original YAML gameplay metadata. {0}",
-  "log.entry.keepStockMultiplayer": "Keeping stock multiplayer compatibility check. {0}",
   "log.entry.openFailed": "Could not open manager; falling back to stock UI. {0}",
   "log.dialog.loadFailed": "Failed to read mod list. {0}",
   "log.dialog.firstOpenFailed": "Failed to show first-open hint. {0}",
@@ -134,5 +133,11 @@
   "error.options.invalid-when-mode": "whenMode must be \"disable\" or \"hide\".",
   "error.options.when-self-reference": "The when condition on option “{0}” cannot reference itself.",
   "log.rules.newerModDeckRequired": "Mod {0} requires ModDeck {1} or newer (current: {2}); continuing with supported rules.",
-  "error.options.invalid-input-mode": "inputMode must be \"auto\", \"inline\", or \"dialog\"."
+  "error.options.invalid-input-mode": "inputMode must be \"auto\", \"inline\", or \"dialog\".",
+  "error.options.invalid-sync": "sync must be a boolean.",
+  "error.import.archive-too-large": "The archive exceeds the maximum allowed size or file count.",
+  "error.options.when-cycle": "The when condition on option “{0}” creates a circular dependency.",
+  "log.rules.missingActions": "Declarative rules file “{1}” for {0} has no Actions block; skipped.",
+  "error.import.target-in-use": "Cannot replace “{0}” because its files are in use. Close any folder or program using it, or restart the game and try again.",
+  "error.import.duplicate-entry": "The archive contains duplicate file paths that conflict on case-insensitive file systems. The existing mod has not been replaced."
 }

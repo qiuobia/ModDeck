@@ -41,8 +41,18 @@ try
     var example = Options.Schema(bin).ToDictionary(s => s.Key);
     Check(example["compact"] is { Kind: "bool", Default: "false" }, "管理器紧凑布局");
     Check(example["compact"].Label == "紧凑布局" && example["compact"].Group == "界面", "示例 moddeck.json 在简体中文下解析本地化字段");
+    Check(example["barStyle"] is { Kind: "choice", Default: "docked" } &&
+        example["barStyle"].Choices.SequenceEqual(new[] { "docked", "detailsFloating", "floating" }) &&
+        example["barStyle"].ChoiceLabel("docked") == "固定底栏" &&
+        example["barStyle"].ChoiceLabel("floating") == "全部悬浮", "底部工具栏样式默认固定底栏并支持三档切换");
+    Check(example["cloudPresets"] is { Kind: "bool", Default: "true" } &&
+        example["cloudPresets"].Label == "同步样板到 Steam 云存档" &&
+        example["cloudPresets"].Group == "样板", "Steam 云存档样板同步默认开启并解析中文标签");
     L10n.SetLanguage("en");
     Check(example["compact"].Label == "Compact layout" && example["compact"].Group == "Interface", "示例 moddeck.json 在英语下解析本地化字段");
+    Check(example["barStyle"].Label == "Bottom bar style" && example["barStyle"].ChoiceLabel("docked") == "Docked", "底部工具栏样式英文解析");
+    Check(example["cloudPresets"].Label == "Sync presets to Steam Cloud" &&
+        example["cloudPresets"].Group == "Presets", "Steam 云存档样板同步英文解析");
     try { Options.Validate(example["compact"], "not-a-bool"); throw new Exception("应抛出英文校验错误"); }
     catch (InvalidDataException e) { Check(e.Message.Contains("Compact layout") && !e.Message.Contains("紧凑布局"), "英文校验错误使用本地化选项名"); }
     L10n.SetLanguage("zh-cn");
@@ -355,6 +365,8 @@ try
         """{"minModDeckVersion":"abc","options":[]}""",
         """{"minModDeckVersion":" 1.2.0","options":[]}""",
         """{"restartRequired":"false","options":[]}""",
+        """{"sync":"true","options":[]}""",
+        """{"options":[{"key":"x","kind":"bool","default":false,"sync":"yes"}]}""",
         """{"options":[{"key":"x","kind":"bool","default":false,"restartRequired":"no"}]}""",
         """{"options":[{"key":"x","kind":"bool","default":false,"whenMode":"collapse"}]}""",
         """{"options":[{"key":"x","kind":"text","default":"","inputMode":"popup"}]}""",
@@ -435,6 +447,157 @@ try
     }
     Check(listenerErrors == 1 && seenEvents.SequenceEqual(["third.api.mod:basic"]),
         "ModDeckApi.Changed 单监听器异常隔离并继续派发");
+
+    // 1.3.0: sync manifest field (top-level default, option override, forced on declarative rules) & TryParseOptionNumber
+    File.WriteAllText(schema, """
+        {
+          "sync": false,
+          "options": [
+            { "key": "hudOpt", "kind": "bool", "default": false },
+            { "key": "forceSync", "kind": "bool", "default": false, "sync": true },
+            { "key": "ruleSync", "kind": "bool", "default": false, "sync": false, "rules": { "true": "rules/zero.rules" } },
+            { "key": "speed", "kind": "number", "min": 0, "max": 100, "step": 5, "unit": "%", "default": 50 }
+          ]
+        }
+        """);
+    var syncManifest = Options.ReadManifest(work);
+    Check(syncManifest.Sync == false &&
+        !syncManifest.Options[0].EffectiveSync(modifiesGameplay: true) &&
+        !syncManifest.Options[0].EffectiveSync(modifiesGameplay: false) &&
+        syncManifest.Options[1].EffectiveSync(modifiesGameplay: true) &&
+        !syncManifest.Options[1].EffectiveSync(modifiesGameplay: false) &&
+        syncManifest.Options[2].EffectiveSync(modifiesGameplay: true) &&
+        !syncManifest.Options[2].EffectiveSync(modifiesGameplay: false),
+        "sync 字段支持顶层默认、单项覆写，声明式规则仅在玩法模组强制同步，非玩法模组永不同步");
+    File.WriteAllText(schema, """{"options":[{"key":"plain","kind":"bool","default":false}]}""");
+    var inheritSync = Options.ReadManifest(work);
+    Check(inheritSync.Sync == null &&
+        inheritSync.Options[0].EffectiveSync(modifiesGameplay: true) &&
+        !inheritSync.Options[0].EffectiveSync(modifiesGameplay: false),
+        "省略 sync 时按模组 ModifiesGameplay 自动继承");
+    var speedSpec = syncManifest.Options[3];
+    Check(Options.TryParseOptionNumber(speedSpec, "75%", snapToBounds: false, out var pctNorm) && pctNorm == "75" &&
+        Options.TryParseOptionNumber(speedSpec, " 40 % ", snapToBounds: false, out var pctSpace) && pctSpace == "40" &&
+        !Options.TryParseOptionNumber(speedSpec, "73%", snapToBounds: false, out _) &&
+        !Options.TryParseOptionNumber(speedSpec, "150%", snapToBounds: false, out _) &&
+        Options.TryParseOptionNumber(speedSpec, "73%", snapToBounds: true, out var snapped) && snapped == "75" &&
+        Options.TryParseOptionNumber(speedSpec, "150%", snapToBounds: true, out var clamped) && clamped == "100",
+        "TryParseOptionNumber 支持单位后缀剥离，区分严格校验与步长吸附");
+
+    // Wave 1-A regressions: overflow-free snapping, OptionScale NaN & trailing-zero scale,
+    // when indirect cycles + transitive activity, OTTokenizer lexical guards, 4 MiB manifest cap,
+    // missing-icon dependency invalidation, BoundedFileCache batch LRU + version guard, ReadOnly NotifyChanged, L10n SafeFormat.
+    Check(Options.TryParseOptionNumber(wide, "42.7", snapToBounds: true, out var wideSnapped) && wideSnapped == "43",
+        "TryParseOptionNumber 超宽 decimal 区间吸附不抛 OverflowException");
+    var hugeStep = specs[4] with { Min = 0m, Max = 1_000_000_000_000_000_000_000_000_000m, Step = 0.0001m };
+    Check(Options.TryParseOptionNumber(hugeStep, "12345.67891", snapToBounds: true, out var hugeSnapped) && hugeSnapped == "12345.6789",
+        "TryParseOptionNumber 大跨度小步长无溢出吸附");
+    Check(OptionScale.Create(specs[4] with { Min = 0m, Max = 100m, Step = 1.000000000000000000000000000m }) is { Last: 100 },
+        "OptionScale.Create 对 JSON 尾随零不无谓溢出");
+    Check(OptionScale.Position(float.NaN, 200f, 20f, 10) == 0 &&
+        OptionScale.Position(float.PositiveInfinity, 200f, 20f, 10) == 0 &&
+        OptionScale.Position(10f, float.NaN, 20f, 10) == 0,
+        "OptionScale.Position 遇到 NaN/Infinity 安全返回 0");
+
+    // Indirect when cycles (2-node and 3-node) rejected at manifest read time
+    foreach (string cyclic in new[]
+    {
+        """{"options":[{"key":"a","kind":"bool","default":false,"when":{"b":true}},{"key":"b","kind":"bool","default":false,"when":{"a":true}}]}""",
+        """{"options":[{"key":"a","kind":"bool","default":false,"when":{"b":true}},{"key":"b","kind":"bool","default":false,"when":{"c":true}},{"key":"c","kind":"bool","default":false,"when":{"a":true}}]}""",
+        """{"options":[{"key":"a","kind":"bool","default":false,"when":{"b":true}},{"key":"b","kind":"bool","default":false,"ruleOverride":{"in":"<x.rules>","key":"B","when":{"a":true}}}]}"""
+    })
+    {
+        File.WriteAllText(schema, cyclic);
+        Invalid(() => Options.ReadManifest(work), "when 间接循环依赖 " + cyclic);
+    }
+
+    // Transitive when chain C -> B -> A and combined option.when + ruleOverride.when
+    File.WriteAllText(schema, """
+        {
+          "options": [
+            { "key": "c", "kind": "bool", "default": false },
+            { "key": "b", "kind": "bool", "default": false, "when": { "c": true } },
+            { "key": "a", "kind": "number", "min": 0, "max": 100, "step": 10, "default": 50, "when": { "b": true } },
+            {
+              "key": "combo",
+              "kind": "number",
+              "min": 0,
+              "max": 100,
+              "step": 10,
+              "default": 20,
+              "when": { "c": true },
+              "ruleOverride": { "in": "<x.rules>", "key": "Combo", "when": { "b": true } }
+            }
+          ]
+        }
+        """);
+    var chainManifest = Options.ReadManifest(work);
+    var chainOffVals = new Dictionary<string, string> { ["c"] = "false", ["b"] = "true", ["a"] = "50", ["combo"] = "20" };
+    Check(!Options.IsOptionEffectivelyActive(chainManifest.Options[1], chainManifest.Options, chainOffVals) &&
+        !Options.IsOptionEffectivelyActive(chainManifest.Options[2], chainManifest.Options, chainOffVals) &&
+        !Options.GetActiveOptionKeys(chainManifest.Options, chainOffVals).Contains("a"),
+        "传递 when 链 C=false 时 B 和 A 均失活");
+    var chainHalfVals = new Dictionary<string, string> { ["c"] = "true", ["b"] = "false", ["a"] = "50", ["combo"] = "20" };
+    Check(!Options.IsOptionActive(chainManifest.Options[3], chainHalfVals) &&
+        !Options.IsOptionEffectivelyActive(chainManifest.Options[3], chainManifest.Options, chainHalfVals) &&
+        Options.EffectiveUiWhenSets(chainManifest.Options[3]).Length == 1 &&
+        Options.EffectiveUiWhenSets(chainManifest.Options[3])[0].ContainsKey("c") &&
+        Options.EffectiveUiWhenSets(chainManifest.Options[3])[0].ContainsKey("b"),
+        "option.when 与 ruleOverride.when 同时存在时要求共同满足且 UI 条件合并");
+    var chainOnVals = new Dictionary<string, string> { ["c"] = "true", ["b"] = "true", ["a"] = "50", ["combo"] = "20" };
+    Check(Options.IsOptionEffectivelyActive(chainManifest.Options[2], chainManifest.Options, chainOnVals) &&
+        Options.IsOptionEffectivelyActive(chainManifest.Options[3], chainManifest.Options, chainOnVals) &&
+        Options.GetActiveOptionKeys(chainManifest.Options, chainOnVals).SetEquals(["c", "b", "a", "combo"]),
+        "传递 when 链全满足时全链激活");
+
+    // OTTokenizer lexical guards
+    Check(Options.IsValidOverrideKey("Valid_Key.1") && !Options.IsValidOverrideKey("bad-key") &&
+        !Options.IsValidOverrideKey("12345") && !Options.IsValidOverrideKey(".."),
+        "IsValidOverrideKey 对齐 OTTokenizer 禁止连字符、纯数字与纯点");
+    Check(Options.IsSafeScalarLiteral("25%") && Options.IsSafeScalarLiteral("Infinity") &&
+        !Options.IsSafeScalarLiteral("&<a.rules>/Node") && !Options.IsSafeScalarLiteral("a=b") &&
+        !Options.IsSafeScalarLiteral("a:b") && !Options.IsSafeScalarLiteral("a,b") && !Options.IsSafeScalarLiteral("a?b"),
+        "IsSafeScalarLiteral 拦截 & ? : , = 注入字符");
+    Invalid(() => Options.QuoteObjectText("abc\0def"), "QuoteObjectText 拒绝 NUL 等控制字符");
+
+    // Missing icon dependency later added invalidates ManifestCache
+    string lateIconDir = Directory.CreateDirectory(Path.Combine(work, "late-icon-mod")).FullName;
+    string lateIconPath = Path.Combine(lateIconDir, "late.png");
+    File.WriteAllText(Path.Combine(lateIconDir, "moddeck.json"), """{"icon":"late.png","options":[]}""");
+    Check(Options.Schema(lateIconDir, out var lateIconBefore).Length == 0 && lateIconBefore == null,
+        "缺失图标初次读取返回 null");
+    File.WriteAllBytes(lateIconPath, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="));
+    Check(Options.Schema(lateIconDir, out var lateIconAfter).Length == 0 && lateIconAfter == lateIconPath,
+        "事后补放图标立即失效 ManifestCache 并返回有效路径");
+
+    // Manifest > 4 MiB rejected
+    string hugeManifestDir = Directory.CreateDirectory(Path.Combine(work, "huge-manifest")).FullName;
+    using (var hugeFs = File.Create(Path.Combine(hugeManifestDir, "moddeck.json")))
+        hugeFs.SetLength(4 * 1024 * 1024 + 16);
+    Invalid(() => Options.ReadManifest(hugeManifestDir), "超过 4 MiB 的 moddeck.json 被拒绝");
+
+    // BoundedFileCache batch LRU eviction + version guard against stale writeback
+    var testCache = new BoundedFileCache<string>(8);
+    var dummyStamp = new FileStamp(100, 10);
+    for (int i = 0; i < 8; i++) testCache.Set($"k{i}", dummyStamp, $"v{i}");
+    // Touch k0 so it is hot (most recently used)
+    Check(testCache.TryGet("k0", dummyStamp, out var hotVal) && hotVal == "v0", "BoundedFileCache 命中并刷新热条目");
+    testCache.Set("k8", dummyStamp, "v8");
+    Check(testCache.Count >= 6 && testCache.TryGet("k0", dummyStamp, out _) && testCache.TryGet("k8", dummyStamp, out _),
+        "BoundedFileCache 满额仅按批淘汰最旧 25%，保留热条目且不全清空");
+    long staleVer = testCache.Version;
+    testCache.Remove("k8");
+    testCache.Set("k8", dummyStamp, "stale", expectedVersion: staleVer);
+    Check(!testCache.TryGet("k8", dummyStamp, out _), "BoundedFileCache 版本号拦截并发陈旧写回");
+
+    // ModDeckApi.NotifyChanged passes ReadOnlyDictionary & L10n SafeFormat never throws FormatException
+    bool notifyIsReadOnly = false;
+    Action<string, IReadOnlyDictionary<string, string>> roHandler = (_, vals) => notifyIsReadOnly = vals is not Dictionary<string, string>;
+    ModDeckApi.Changed += roHandler;
+    try { ModDeckApi.NotifyChanged("ro.test", new Dictionary<string, string> { ["k"] = "v" }); }
+    finally { ModDeckApi.Changed -= roHandler; }
+    Check(notifyIsReadOnly, "ModDeckApi.NotifyChanged 传入只读字典视图");
+    Check(L10n.T("broken.missing.{0}.{2}", 1).Contains("broken.missing"), "L10n.T 占位符失配安全降级不抛 FormatException");
 
     Console.WriteLine($"ModDeck Options PASS ({passed} checks)");
 }

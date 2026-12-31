@@ -109,7 +109,6 @@
   "log.entry.missingMenuEntry": "No se encontró la entrada del botón de mods en {0}.",
   "log.entry.preloadHookFailed": "No se pudo programar la precarga inicial; se cargará al abrir. {0}",
   "log.entry.keepYamlMetadata": "Se conservan los metadatos originales de jugabilidad de YAML. {0}",
-  "log.entry.keepStockMultiplayer": "Se mantiene la comprobación original de compatibilidad multijugador. {0}",
   "log.entry.openFailed": "No se pudo abrir el administrador; volviendo a la interfaz original. {0}",
   "log.dialog.loadFailed": "No se pudo leer la lista de mods. {0}",
   "log.dialog.firstOpenFailed": "No se pudo mostrar el aviso de primera apertura. {0}",
@@ -134,5 +133,11 @@
   "error.options.invalid-when-mode": "whenMode debe ser \"disable\" o \"hide\".",
   "error.options.when-self-reference": "La condición when de la opción «{0}» no puede referirse a sí misma.",
   "log.rules.newerModDeckRequired": "El mod {0} requiere ModDeck {1} o superior (actual: {2}); se seguirán aplicando las reglas compatibles.",
-  "error.options.invalid-input-mode": "inputMode debe ser \"auto\", \"inline\" o \"dialog\"."
+  "error.options.invalid-input-mode": "inputMode debe ser \"auto\", \"inline\" o \"dialog\".",
+  "error.options.invalid-sync": "sync debe ser un valor booleano.",
+  "error.import.archive-too-large": "El archivo comprimido supera el tamaño máximo o el límite de archivos permitido.",
+  "error.options.when-cycle": "La condición when de la opción «{0}» crea una dependencia circular.",
+  "log.rules.missingActions": "El archivo de reglas declarativas «{1}» de {0} no contiene un bloque Actions; se omitió.",
+  "error.import.target-in-use": "No se puede reemplazar «{0}» porque sus archivos están en uso. Cierra las carpetas o programas que lo usen, o reinicia el juego e inténtalo de nuevo.",
+  "error.import.duplicate-entry": "El archivo comprimido contiene rutas duplicadas que entran en conflicto al no distinguir mayúsculas y minúsculas. No se ha reemplazado el mod existente."
 }

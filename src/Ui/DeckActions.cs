@@ -22,13 +22,25 @@ internal sealed partial class DeckDialog
         Hint(widget, next);
     }
 
+    private static string CapitalizeFirst(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        char first = text[0];
+        char upper = char.ToUpperInvariant(first);
+        return upper == first ? text : string.Concat(upper.ToString(), text.AsSpan(1));
+    }
+
     private void UpdateStatus()
     {
         var summary = deck.Summarize(trust, includeSkipped: false);
         string nextStatus;
         if (!summary.Save && !summary.Dirty)
         {
-            nextStatus = L10n.T("ui.action.status.noChanges");
+            nextStatus = summary.AutoTrust
+                ? L10n.T("ui.action.details.autoTrust")
+                : Apply.RestartPending
+                    ? L10n.T("ui.action.details.restartPending")
+                    : L10n.T("ui.action.status.noChanges");
         }
         else
         {
@@ -44,18 +56,22 @@ internal sealed partial class DeckDialog
         if (statusTextChanged) status.Text = nextStatus;
         status.SelfInputActive = summary.Save;
         SetHintIfChanged(status, ref lastStatusHint, L10n.T("ui.action.status.hint"));
-        detailTitle.Text = summary.AutoTrust ? L10n.T("ui.action.details.autoTrust") : Apply.RestartPending ? L10n.T("ui.action.details.restartPending") : L10n.T("ui.action.details.title");
-        detailTitle.TextRenderer.Color = summary.AutoTrust ? WidgetRules.Instance.BadTextColor : profileTitle.TextRenderer.Color;
-        int issues = deck.Issues.Count + deck.Invalid.Count + (yamlDisconnected ? 1 : 0);
+        detailTitle.Text = L10n.T("ui.action.details.title");
+        detailTitle.TextRenderer.Color = profileTitle.TextRenderer.Color;
+        int issues = deck.Issues.Count + deck.Invalid.Count + (yamlDisconnected ? 1 : 0) +
+            Entry.MultiplayerPatchWarnings.Count + DeclarativeRules.Diagnostics.Count;
         SetHintIfChanged(moreButton, ref lastMoreHint, issues == 0 ? L10n.T("ui.action.settings") : L10n.P("ui.action.settings.issues", issues, issues));
-        trustButton.Text = trust == null ? L10n.T("ui.action.trust.original") : L10n.T("ui.action.trust.all");
-        trustButton.SelfInputActive = true;
-        SetHintIfChanged(trustButton, ref lastTrustHint, L10n.T("ui.action.trust.hint"));
+        bool hasTrustWork = trust == null || deck.Approved.Count > 0 || trust.HasPending(deck);
+        string nextTrust = trust == null ? L10n.T("ui.action.trust.original") : L10n.T("ui.action.trust.all");
+        bool trustTextChanged = !string.Equals(trustButton.Text, nextTrust, StringComparison.Ordinal);
+        if (trustTextChanged) trustButton.Text = nextTrust;
+        trustButton.SelfInputActive = hasTrustWork;
+        SetHintIfChanged(trustButton, ref lastTrustHint, hasTrustWork ? L10n.T("ui.action.trust.hint") : L10n.T("ui.action.trust.noPending"));
         finishButton.Text = summary.Save ? L10n.T("ui.action.done") : L10n.T("ui.action.close");
         SetHintIfChanged(finishButton, ref lastFinishHint, summary.Save && !summary.NeedsRestart ? L10n.T("ui.action.finish.liveHint") : L10n.T("ui.dialog.finishHint"));
         discardButton.SelfInputActive = summary.Save;
         resetButton.SelfInputActive = summary.Dirty;
-        if (statusTextChanged) LayoutListDocks(force: true);
+        if (statusTextChanged || trustTextChanged) LayoutListDocks(force: true);
     }
 
     private static Task Help() => OneButtonDialog.Show(StringTools.EscapeForXml(L10n.T("ui.action.help", FirstOpen.Message)), StringTools.EscapeForXml(L10n.T("ui.action.gotIt")));
@@ -135,7 +151,7 @@ internal sealed partial class DeckDialog
             if (m.On != m.WasOn) changes.Add((m, null, m.On ? L10n.T("ui.action.enable") : L10n.T("ui.action.disable")));
             if (!m.On) continue;
             foreach (var spec in m.Specs.Where(s => m.Original[s.Key] != m.Values[s.Key]))
-                changes.Add((m, spec, $"{OptionLabel(m, spec)}    {ValueText(spec, m.Original[spec.Key])} → {ValueText(spec, m.Values[spec.Key])}"));
+                changes.Add((m, spec, $"{OptionLabel(m, spec)}    {ValueText(spec, m.Original[spec.Key], m)} → {ValueText(spec, m.Values[spec.Key], m)}"));
             foreach (var lib in m.Libraries.Where(deck.Approved.Contains)) changes.Add((m, null, L10n.T("ui.action.review.pendingTrust", lib.Name)));
         }
         if (deck.AutoTrust && trust != null)
@@ -162,9 +178,10 @@ internal sealed partial class DeckDialog
     private async Task SaveNew()
     {
         var name = await TwoButtonTextEntryDialog.Show(StringTools.EscapeForXml(L10n.T("ui.action.profile.savePrompt")), "", L10n.T("ui.action.save"), L10n.T("ui.action.cancel"), s => !string.IsNullOrWhiteSpace(s));
-        if (name == null) return;
+        if (name == null || lifetime.IsCancellationRequested || !App.Director.ContainsState(this)) return;
         var profile = deck.Snapshot(name.Trim());
         deck.Store.Save(profile, false);
+        CloudPresets.SyncAfterSave(deck.Store, deck.Root, profile.Name, deck.CloudPresets);
         CatalogCache.Game.MarkUserDataDirty();
         deck.Active = profile.Name;
         deck.ReloadProfiles();
@@ -176,7 +193,9 @@ internal sealed partial class DeckDialog
     private async Task Replace(Profile p)
     {
         if (!await Ask(L10n.T("ui.action.profile.replacePrompt", p.Name), L10n.T("ui.action.overwrite"))) return;
+        if (lifetime.IsCancellationRequested || !App.Director.ContainsState(this)) return;
         deck.Store.Save(deck.Snapshot(p.Name), true);
+        CloudPresets.SyncAfterSave(deck.Store, deck.Root, p.Name, deck.CloudPresets);
         CatalogCache.Game.MarkUserDataDirty();
         deck.ReloadProfiles();
         DrawProfiles();
@@ -186,7 +205,10 @@ internal sealed partial class DeckDialog
     private async Task Delete(Profile p)
     {
         if (!await Ask(L10n.T("ui.action.profile.deletePrompt", p.Name), L10n.T("ui.action.profile.moveToTrash"))) return;
+        if (lifetime.IsCancellationRequested || !App.Director.ContainsState(this)) return;
+        DateTime prevModified = p.ModifiedUtc;
         deck.Store.Delete(p.Name);
+        CloudPresets.SyncAfterDelete(deck.Store, deck.Root, p.Name, prevModified, deck.CloudPresets);
         CatalogCache.Game.MarkUserDataDirty();
         deck.Active = null;
         deck.ReloadProfiles();
@@ -194,16 +216,125 @@ internal sealed partial class DeckDialog
         UpdateStatus();
     }
 
+    internal static Task RunOnStaThreadAsync(Action action, int timeoutMs = 3000)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                action();
+                tcs.TrySetResult();
+            }
+            catch (Exception ex) { tcs.TrySetException(ex); }
+        })
+        { IsBackground = true, Name = "ModDeck.Clipboard" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        // Observe any late exception after timeout so it never escalates to TaskScheduler.UnobservedTaskException.
+        _ = tcs.Task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        return tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs));
+    }
+
+    internal static Task SetClipboardTextAsync(string text) => RunOnStaThreadAsync(() =>
+    {
+        System.Windows.Forms.Clipboard.SetDataObject(text, copy: true, retryTimes: 5, retryDelay: 40);
+    });
+
+    internal static async Task<string> GetClipboardTextAsync()
+    {
+        string result = "";
+        await RunOnStaThreadAsync(() =>
+        {
+            if (System.Windows.Forms.Clipboard.ContainsText(System.Windows.Forms.TextDataFormat.UnicodeText))
+                result = System.Windows.Forms.Clipboard.GetText(System.Windows.Forms.TextDataFormat.UnicodeText);
+            else if (System.Windows.Forms.Clipboard.ContainsText())
+                result = System.Windows.Forms.Clipboard.GetText();
+        });
+        return result;
+    }
+
+    private Task CopyPresetToClipboard() => CopyPresetToClipboardCore(SetClipboardTextAsync);
+
+    internal async Task CopyPresetToClipboardCore(Func<string, Task> writeClipboard)
+    {
+        string name = string.IsNullOrWhiteSpace(deck.Active)
+            ? L10n.T("ui.action.profile.clipboardDefaultName")
+            : deck.Active;
+        var profile = deck.Snapshot(name);
+        string text = ProfileStore.FormatText(profile);
+        await writeClipboard(text);
+        if (lifetime.IsCancellationRequested || !App.Director.ContainsState(this)) return;
+        ShowBanner(L10n.T("ui.action.profile.copiedClipboard", profile.Name), BannerTone.Success, autoDismissSeconds: 3.5, key: "clipboard");
+    }
+
+    private Task ImportPresetFromClipboard() => ImportPresetFromClipboardCore(GetClipboardTextAsync);
+
+    internal async Task ImportPresetFromClipboardCore(Func<Task<string>> readClipboard)
+    {
+        string text = await readClipboard();
+        if (lifetime.IsCancellationRequested || !App.Director.ContainsState(this)) return;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            ShowBanner(L10n.T("ui.action.profile.clipboardEmpty"), BannerTone.Warning, autoDismissSeconds: 4.0, key: "clipboard");
+            return;
+        }
+        var profile = ProfileStore.ParseText(text);
+        bool exists = deck.Profiles.Any(p => string.Equals(p.Name, profile.Name, StringComparison.OrdinalIgnoreCase));
+        bool applyImmediately = false;
+        if (exists)
+        {
+            var decision = await ThreeButtonDialog.Show(
+                StringTools.EscapeForXml(L10n.T("ui.action.profile.replacePrompt", profile.Name)),
+                StringTools.EscapeForXml(L10n.T("ui.action.profile.overwriteAndApply")),
+                StringTools.EscapeForXml(L10n.T("ui.action.overwrite")),
+                StringTools.EscapeForXml(L10n.T("ui.action.cancel")));
+            if (lifetime.IsCancellationRequested || !App.Director.ContainsState(this)) return;
+            if (decision is not (ThreeButtonDialog.DialogResponse.Option1 or ThreeButtonDialog.DialogResponse.Option2))
+                return;
+            applyImmediately = decision == ThreeButtonDialog.DialogResponse.Option1;
+        }
+        deck.Store.Save(profile, overwrite: true);
+        CloudPresets.SyncAfterSave(deck.Store, deck.Root, profile.Name, deck.CloudPresets);
+        CatalogCache.Game.MarkUserDataDirty();
+        deck.ReloadProfiles();
+        if (!VisibleProfiles().Any(p => p.Name == profile.Name)) profileSearch.Text = "";
+        DrawProfiles(true);
+        UpdateStatus();
+        var saved = deck.Profiles.Find(p => string.Equals(p.Name, profile.Name, StringComparison.OrdinalIgnoreCase)) ?? profile;
+        if (applyImmediately)
+        {
+            await SelectProfile(saved);
+            return;
+        }
+        ShowBanner(
+            L10n.T("ui.action.profile.importedClipboardBanner", profile.Name),
+            BannerTone.Success,
+            actionText: L10n.T("ui.action.profile.applyNow"),
+            onAction: () => SelectProfile(saved),
+            autoDismissSeconds: 8.0,
+            key: "clipboard");
+    }
+
     private async Task ShowIssues()
     {
         var items = (yamlDisconnected ? [L10n.T("ui.dialog.yamlDisconnected", FirstOpen.ReturnItem)] : Array.Empty<string>())
+            .Concat(Entry.MultiplayerPatchWarnings.Select(w => L10n.T("ui.action.issues.mpPatchDegraded", w)))
+            .Concat(DeclarativeRules.Diagnostics)
             .Concat(deck.Issues).Concat(deck.Invalid).Concat(deck.All.Where(m => m.On && !m.Compatible)
                 .Select(m => L10n.T("ui.action.issues.missingCompatibility", m.Name))).ToList();
         try { Trust.CheckSelection(deck); deck.EnsureUniqueSelectedIds(); }
         catch (Exception e) { items.Add(e.Message); }
-        if (items.Count == 0) items.Add(L10n.T("ui.action.issues.none"));
-        foreach (var page in items.Chunk(5))
-            await OneButtonDialog.Show(StringTools.EscapeForXml(string.Join("\n\n", page)), StringTools.EscapeForXml(L10n.T("ui.action.ok")));
+        if (items.Count == 0)
+        {
+            ShowBanner(L10n.T("ui.action.issues.none"), BannerTone.Success, autoDismissSeconds: 3.5, key: "issues");
+            return;
+        }
+        await ScrollableDialog.ShowInfo(
+            L10n.P("ui.action.issues.dialogTitle", items.Count, items.Count),
+            header: null,
+            items: items,
+            closeText: L10n.T("ui.action.close"));
     }
 
     private async Task<bool> Discard() => !deck.Dirty || await Ask(L10n.T("ui.action.discard.prompt"), L10n.T("ui.action.discard.confirm"), L10n.T("ui.action.continueEditing"));
@@ -211,12 +342,14 @@ internal sealed partial class DeckDialog
     private async Task DiscardAndClose()
     {
         if (!await Discard()) return;
-        App.Director.PopState(this);
+        if (lifetime.IsCancellationRequested || !App.Director.ContainsState(this)) return;
+        App.Director.TryPopState(this);
     }
 
     private async Task Reload()
     {
         if (!await Discard()) return;
+        if (lifetime.IsCancellationRequested || !App.Director.ContainsState(this)) return;
         ShowLoadStatus(L10n.T("ui.dialog.loading"), spinning: true);
         try { await LoadCatalog(token => CatalogCache.LoadGame(token, refresh: true), progressive: true); }
         catch
@@ -254,9 +387,18 @@ internal sealed partial class DeckDialog
         if (pending.Length == 0)
         {
             if (deck.Approved.Count == 0)
-                await OneButtonDialog.Show(StringTools.EscapeForXml(L10n.T("ui.action.trust.noPending")), StringTools.EscapeForXml(L10n.T("ui.action.gotIt")));
-            else if (await Ask(L10n.P("ui.action.trust.revokePrompt", deck.Approved.Count, deck.Approved.Count), L10n.T("ui.action.trust.revokeAll"), L10n.T("ui.action.keep")))
-            { deck.Approved.Clear(); DrawList(); DrawDetails(); UpdateStatus(); }
+            {
+                ShowBanner(L10n.T("ui.action.trust.noPending"), BannerTone.Info, autoDismissSeconds: 4.0, key: "trust");
+                return;
+            }
+            if (await Ask(L10n.P("ui.action.trust.revokePrompt", deck.Approved.Count, deck.Approved.Count), L10n.T("ui.action.trust.revokeAll"), L10n.T("ui.action.keep")))
+            {
+                if (lifetime.IsCancellationRequested || !App.Director.ContainsState(this)) return;
+                deck.Approved.Clear();
+                DrawList();
+                DrawDetails();
+                UpdateStatus();
+            }
             return;
         }
         await Approve(pending);
@@ -267,33 +409,31 @@ internal sealed partial class DeckDialog
         if (trust == null || requested.Length == 0) return;
         Trust.CheckSelection(deck);
         int total = requested.Length, count = requested.Select(t => t.Mod).Distinct().Count();
-        int shown = 0;
         string modsPart = L10n.P("ui.action.trust.modCount", count, count);
         string dllsPart = L10n.P("ui.action.trust.dllCount", total, total);
-        foreach (var group in requested.Chunk(4))
+        var items = new string[total];
+        for (int i = 0; i < total; i++)
         {
-            shown += group.Length;
-            string names = string.Join("\n", group.Select(t => L10n.T("ui.action.trust.dllDetails", t.Mod.Name, t.Mod.Source, Path.GetRelativePath(t.Mod.Folder.ToString(), t.Lib.Path))));
-            string listed = L10n.P("ui.action.trust.listed", total, shown, total);
-            string prompt = L10n.T("ui.action.trust.confirmPrompt", modsPart, dllsPart, names, listed);
-            if (shown != total) { if (!await Ask(prompt, L10n.T("ui.action.nextPage"))) return; continue; }
-            prompt += L10n.T("ui.action.trust.saveHint");
-            string confirmLabel = total == 1 ? L10n.T("ui.action.trust.oneDll") : L10n.P("ui.action.trust.manyDlls", total, total);
-            var dialog = new TwoButtonDialog(StringTools.EscapeForXml(prompt), StringTools.EscapeForXml(confirmLabel), StringTools.EscapeForXml(L10n.T("ui.action.cancel")));
-            dialog.Option1Button.Hotkey = null;
-            await App.Director.PushState(dialog);
-            if (dialog.Response != TwoButtonDialog.DialogResponse.Option1) return;
-            trust.Stage(deck, requested);
-            DrawList();
-            DrawDetails();
-            UpdateStatus();
+            var (mod, lib) = requested[i];
+            string rel = Path.GetRelativePath(mod.Folder.ToString(), lib.Path);
+            string digest = lib.Digest.Length > 12 ? lib.Digest[..12] : lib.Digest;
+            items[i] = L10n.T("ui.action.trust.dllDetails", mod.Name, mod.Source, $"{rel}  ·  SHA-256 {digest}");
         }
-    }
-
-    private async Task<bool> CheckVersions()
-    {
-        var incompatible = deck.All.Where(m => m.On && !m.WasOn && !m.Compatible).Select(m => m.Name).ToArray();
-        return incompatible.Length == 0 || await Ask(L10n.T("ui.action.compatibility.prompt", string.Join(L10n.T("ui.action.compatibility.separator"), incompatible)), L10n.T("ui.action.continue"));
+        string confirmLabel = total == 1 ? L10n.T("ui.action.trust.oneDll") : L10n.P("ui.action.trust.manyDlls", total, total);
+        bool confirmed = await ScrollableDialog.Confirm(
+            title: L10n.T("ui.action.trust.dialogTitle"),
+            header: L10n.T("ui.action.trust.confirmHeader", modsPart, dllsPart),
+            items: items,
+            confirmText: confirmLabel,
+            cancelText: L10n.T("ui.action.cancel"),
+            footer: null,
+            confirmIsDanger: false,
+            confirmHotkey: false);
+        if (!confirmed || lifetime.IsCancellationRequested || !App.Director.ContainsState(this)) return;
+        trust.Stage(deck, requested);
+        DrawList();
+        DrawDetails();
+        UpdateStatus();
     }
 
     private async Task Finish(bool original = false)
@@ -307,26 +447,34 @@ internal sealed partial class DeckDialog
         var summary = deck.Summarize(trust);
         if (summary.Save)
         {
-            if (!await CheckVersions()) return;
             bool restart = false;
             if (summary.NeedsRestart)
             {
-                string text = L10n.T("ui.action.finish.summary",
-                    L10n.P("ui.action.finish.enabledPart", summary.Added, summary.Added),
-                    L10n.P("ui.action.finish.disabledPart", summary.Removed, summary.Removed),
-                    L10n.P("ui.action.finish.editedPart", summary.Edited, summary.Edited));
+                string sep = L10n.T("ui.action.compatibility.separator");
+                var parts = new List<string>(3);
+                if (summary.Added > 0) parts.Add(L10n.P("ui.action.finish.enabledPart", summary.Added, summary.Added));
+                if (summary.Removed > 0) parts.Add(L10n.P("ui.action.finish.disabledPart", summary.Removed, summary.Removed));
+                if (summary.Edited > 0) parts.Add(L10n.P("ui.action.finish.editedPart", summary.Edited, summary.Edited));
+                string text = parts.Count > 0 ? L10n.T("ui.action.finish.summary", CapitalizeFirst(string.Join(sep, parts))) : "";
                 if (deck.Approved.Count > 0) text += L10n.P("ui.action.finish.approved", deck.Approved.Count, deck.Approved.Count);
                 if (summary.Automatic > 0) text += L10n.P("ui.action.finish.autoTrust", summary.Automatic, summary.Automatic);
                 if (summary.Skipped > 0) text += L10n.P("ui.action.finish.skipped", summary.Skipped, summary.Skipped);
+                var incompatible = deck.All.Where(m => m.On && !m.WasOn && !m.Compatible).Select(m => m.Name).ToArray();
+                if (incompatible.Length > 0)
+                    text += "\n" + L10n.T("ui.action.finish.incompatibleNote", string.Join(sep, incompatible));
+                text = text.TrimStart('\n');
+
                 string later = original ? L10n.T("ui.action.finish.saveStock") : L10n.T("ui.action.finish.saveLater");
                 var decision = await ThreeButtonDialog.Show(
                     StringTools.EscapeForXml(L10n.T("ui.action.finish.confirm", text)),
                     StringTools.EscapeForXml(L10n.T("ui.action.finish.saveRestart")),
                     StringTools.EscapeForXml(later),
                     StringTools.EscapeForXml(L10n.T("ui.action.continueEditing")));
+                if (lifetime.IsCancellationRequested || !App.Director.ContainsState(this)) return;
                 if (decision is not (ThreeButtonDialog.DialogResponse.Option1 or ThreeButtonDialog.DialogResponse.Option2)) return;
                 restart = decision == ThreeButtonDialog.DialogResponse.Option1;
             }
+            SaveUiStateNow(flushToDisk: true);
             Apply.Game(deck, trust, restart);
             if (restart) return;
         }
@@ -336,13 +484,18 @@ internal sealed partial class DeckDialog
     private void CloseWindow(bool original)
     {
         var stock = original ? new ModsDialog() : null;
-        App.Director.PopState(this);
+        if (!App.Director.TryPopState(this) && App.Director.ContainsState(this)) return;
         if (stock != null) _ = App.Director.PushState(stock);
     }
 
     private async Task RestartSaved()
     {
         if (deck.CanApply(trust)) { await Finish(); return; }
-        if (await Ask(L10n.T("ui.action.restart.prompt"), L10n.T("ui.action.restart.now"))) Apply.Restart();
+        if (await Ask(L10n.T("ui.action.restart.prompt"), L10n.T("ui.action.restart.now")))
+        {
+            if (lifetime.IsCancellationRequested || !App.Director.ContainsState(this)) return;
+            SaveUiStateNow(flushToDisk: true);
+            Apply.Restart();
+        }
     }
 }

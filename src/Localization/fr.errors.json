@@ -109,7 +109,6 @@
   "log.entry.missingMenuEntry": "Entrée du bouton de mods introuvable sur {0}.",
   "log.entry.preloadHookFailed": "Impossible de planifier le préchargement au démarrage ; chargement à l'ouverture. {0}",
   "log.entry.keepYamlMetadata": "Conservation des métadonnées de gameplay YAML d'origine. {0}",
-  "log.entry.keepStockMultiplayer": "Conservation de la vérification de compatibilité multijoueur d'origine. {0}",
   "log.entry.openFailed": "Impossible d'ouvrir le gestionnaire ; retour à l'interface d'origine. {0}",
   "log.dialog.loadFailed": "Échec de lecture de la liste des mods. {0}",
   "log.dialog.firstOpenFailed": "Échec de l'affichage de l'astuce de première ouverture. {0}",
@@ -134,5 +133,11 @@
   "error.options.invalid-when-mode": "whenMode doit être « disable » ou « hide ».",
   "error.options.when-self-reference": "La condition when de l'option « {0} » ne peut pas se référencer elle-même.",
   "log.rules.newerModDeckRequired": "Le mod {0} nécessite ModDeck {1} ou plus récent (actuel : {2}) ; les règles prises en charge restent appliquées.",
-  "error.options.invalid-input-mode": "inputMode doit être \"auto\", \"inline\" ou \"dialog\"."
+  "error.options.invalid-input-mode": "inputMode doit être \"auto\", \"inline\" ou \"dialog\".",
+  "error.options.invalid-sync": "sync doit être un booléen.",
+  "error.import.archive-too-large": "L'archive dépasse la taille maximale ou le nombre maximal de fichiers autorisé.",
+  "error.options.when-cycle": "La condition when de l'option « {0} » crée une dépendance circulaire.",
+  "log.rules.missingActions": "Le fichier de règles déclaratives « {1} » pour {0} ne contient pas de bloc Actions ; ignoré.",
+  "error.import.target-in-use": "Impossible de remplacer « {0} » car ses fichiers sont en cours d'utilisation. Fermez les dossiers ou programmes qui l'utilisent, ou redémarrez le jeu puis réessayez.",
+  "error.import.duplicate-entry": "L'archive contient des chemins en double incompatibles sur un système de fichiers insensible à la casse. Le mod existant n'a pas été remplacé."
 }

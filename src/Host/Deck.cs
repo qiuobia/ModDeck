@@ -35,11 +35,13 @@ internal sealed class Mod
     public AbsolutePath Folder => Info.Folder;
     public bool Compatible { get; }
     public bool Pinned => WasOn && Id is Entry.Id or Entry.Yaml;
-    public bool WasOn { get; }
+    public bool WasOn { get; private set; }
     public bool On { get; private set; }
     public bool IntroExpanded { get; set; }
     public bool ConfigExpanded { get; set; } = true;
-    internal HashSet<string> CollapsedGroups { get; } = new(StringComparer.Ordinal);
+    private HashSet<string>? collapsedGroups;
+    internal HashSet<string> CollapsedGroups => collapsedGroups ??= new(StringComparer.Ordinal);
+    internal bool HasCollapsedGroups => collapsedGroups is { Count: > 0 };
     public string SourceLabel => Info.InstallSource == ModInstallSource.Workshop ? L10n.T("mod.source.workshopLabel") : Source;
     public string Source => L10n.T(Info.InstallSource switch
     {
@@ -49,11 +51,14 @@ internal sealed class Mod
     });
     public string SourceKey { get; }
     public string? Problem { get; }
+    internal IReadOnlyList<string> OptionWarnings { get; private set; } = [];
     public string? IconPath { get; }
     public string? MinModDeckVersion { get; }
     public bool RequiresNewerModDeck { get; }
     public bool HasDeclarativeRules { get; }
+    public bool HasSyncableOptions { get; }
     internal bool RequiresRestart(OptionSpec spec) => Id != Entry.Id && spec.EffectiveRestartRequired;
+    internal bool EffectiveSync(OptionSpec spec) => Id != Entry.Id && !LocalOnly(spec.Key) && spec.EffectiveSync(Info.ModifiesGameplay);
     public OptionSpec[] Specs { get; } = [];
     public Dictionary<string, string> Original { get; private set; } = EmptyValues;
     public Dictionary<string, string> Values { get; private set; } = EmptyValues;
@@ -95,7 +100,7 @@ internal sealed class Mod
         Compatible = compatible;
         SourceKey = info.InstallSource switch
         {
-            ModInstallSource.Workshop => "workshop/" + (info.SteamID ?? info.Folder.Filename),
+            ModInstallSource.Workshop => "workshop/" + (!string.IsNullOrWhiteSpace(info.SteamID) ? info.SteamID : info.Folder.Filename),
             ModInstallSource.BuiltIn => "builtin/" + info.Folder.Filename,
             _ => "local/" + info.Folder.Filename
         };
@@ -113,20 +118,43 @@ internal sealed class Mod
             if (Id == Entry.Id) specs = specs.Where(s => s.Key != "showIds").ToArray();
             if (specs.Length > 0)
             {
-                var saved = Options.Read(root, Id);
+                List<string>? warnings = null;
+                Dictionary<string, string> saved;
+                try { saved = Options.Read(root, Id); }
+                catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
+                {
+                    saved = new Dictionary<string, string>(StringComparer.Ordinal);
+                    warnings ??= [];
+                    warnings.Add(L10n.T("log.rules.invalidSavedOptions", Id, e.Message));
+                }
                 if (Id == Entry.Id) saved.Remove("showIds");
                 foreach (var spec in specs)
                 {
                     if (LocalOnly(spec.Key) && (spec.Kind != "bool" || spec.Default != "false"))
                         throw new InvalidDataException(L10n.T("error.deck.invalid-auto-trust-option"));
-                    saved[spec.Key] = Options.Validate(spec, saved.GetValueOrDefault(spec.Key, spec.Default));
+                    if (saved.TryGetValue(spec.Key, out var raw))
+                    {
+                        try { saved[spec.Key] = Options.Validate(spec, raw); }
+                        catch (InvalidDataException e)
+                        {
+                            saved[spec.Key] = spec.Default;
+                            warnings ??= [];
+                            warnings.Add(e.Message);
+                        }
+                    }
+                    else
+                    {
+                        saved[spec.Key] = spec.Default;
+                    }
                 }
                 Original = saved;
                 Values = new(saved, StringComparer.Ordinal);
                 Specs = specs;
+                if (warnings != null) OptionWarnings = warnings;
                 for (int i = 0; i < specs.Length; i++)
                 {
-                    if (specs[i].HasRuleActions) { HasDeclarativeRules = true; break; }
+                    if (specs[i].HasRuleActions) HasDeclarativeRules = true;
+                    if (EffectiveSync(specs[i])) HasSyncableOptions = true;
                 }
             }
         }
@@ -148,10 +176,12 @@ internal sealed class Mod
         SourceKey = scanned.SourceKey;
         AliasKey = scanned.AliasKey;
         Problem = scanned.Problem;
+        OptionWarnings = scanned.OptionWarnings;
         IconPath = scanned.IconPath;
         MinModDeckVersion = scanned.MinModDeckVersion;
         RequiresNewerModDeck = scanned.RequiresNewerModDeck;
         HasDeclarativeRules = scanned.HasDeclarativeRules;
+        HasSyncableOptions = scanned.HasSyncableOptions;
         LocalizedName = scanned.LocalizedName;
         LocalizedDescription = scanned.LocalizedDescription;
         Specs = scanned.Specs;
@@ -171,14 +201,48 @@ internal sealed class Mod
         if (Specs.Length == 0) return;
         try
         {
-            var saved = Options.Read(root, Id);
+            List<string>? warnings = null;
+            Dictionary<string, string> saved;
+            try { saved = Options.Read(root, Id); }
+            catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                saved = new Dictionary<string, string>(StringComparer.Ordinal);
+                warnings ??= [];
+                warnings.Add(L10n.T("log.rules.invalidSavedOptions", Id, e.Message));
+            }
             if (Id == Entry.Id) saved.Remove("showIds");
             foreach (var spec in Specs)
-                saved[spec.Key] = Options.Validate(spec, saved.GetValueOrDefault(spec.Key, spec.Default));
+            {
+                if (saved.TryGetValue(spec.Key, out var raw))
+                {
+                    try { saved[spec.Key] = Options.Validate(spec, raw); }
+                    catch (InvalidDataException e)
+                    {
+                        saved[spec.Key] = spec.Default;
+                        warnings ??= [];
+                        warnings.Add(e.Message);
+                    }
+                }
+                else
+                {
+                    saved[spec.Key] = spec.Default;
+                }
+            }
             Original = saved;
             Values = new(saved, StringComparer.Ordinal);
+            OptionWarnings = warnings ?? (IReadOnlyList<string>)[];
         }
-        catch { /* Keep existing baseline if saved file is corrupt mid-write. */ }
+        catch { /* Keep existing baseline if saved file is inaccessible mid-write. */ }
+    }
+
+    internal void CommitApplied(bool enabled)
+    {
+        WasOn = On = enabled;
+        if (enabled && Specs.Length > 0)
+        {
+            Original = new(Values, StringComparer.Ordinal);
+            OptionWarnings = [];
+        }
     }
 
     public void Enable(bool value) => On = Pinned || value;
@@ -242,10 +306,11 @@ internal sealed class Deck
     internal readonly List<Mod> All;
     internal readonly List<string> Issues = [];
     private readonly List<string> catalogIssues = [];
-    private readonly Mod? managerMod;
-    private readonly bool managerHasAutoTrust;
-    private readonly string[] pinnedIds;
-    private readonly string sortedLanguage;
+    private string? aliasReadError;
+    private Mod? managerMod;
+    private bool managerHasAutoTrust;
+    private string[] pinnedIds;
+    private string sortedLanguage;
     internal readonly ProfileStore Store;
     internal readonly ProfileStore History;
     internal readonly string Root;
@@ -308,10 +373,31 @@ internal sealed class Deck
         }
     }
 
-    internal bool Dirty => Added + Removed + Edited + Approved.Count != 0;
+    internal const string BarStyleKey = "barStyle";
+    internal const string CloudPresetsKey = "cloudPresets";
+    internal bool Dirty
+    {
+        get
+        {
+            if (Approved.Count != 0) return true;
+            for (int i = 0; i < All.Count; i++)
+            {
+                var m = All[i];
+                if (m.On != m.WasOn || (m.On && m.Edited)) return true;
+            }
+            return false;
+        }
+    }
     internal bool Compact => managerMod != null &&
         bool.TryParse(managerMod.Values.GetValueOrDefault("compact"), out bool v) && v;
+    internal string BarStyle => managerMod?.Values.GetValueOrDefault(BarStyleKey) is { } s &&
+        s is "docked" or "detailsFloating" or "floating" ? s : "docked";
+    internal bool ListBarFloating => BarStyle == "floating";
+    internal bool DetailsBarFloating => BarStyle is "detailsFloating" or "floating";
     internal bool AutoTrust => managerHasAutoTrust && managerMod!.Values[Mod.AutoTrustKey] == "true";
+    internal bool CloudPresets => managerMod == null ||
+        !managerMod.Values.TryGetValue(CloudPresetsKey, out string? v) ||
+        !string.Equals(v, "false", StringComparison.OrdinalIgnoreCase);
     internal bool CanApply(Trust? trust) => Dirty || (AutoTrust && trust?.HasPending(this) == true);
 
     internal DeckSummary Summarize(Trust? trust, bool includeSkipped = true)
@@ -449,14 +535,19 @@ internal sealed class Deck
         (managerMod, managerHasAutoTrust, pinnedIds) = IndexSpecialMods(All);
         MultipleSources = All.GroupBy(m => m.Id).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
         LoadAliases(recordError: true);
-        foreach (var m in All)
-        {
-            if (m.Problem != null || m.ScanError != null) catalogIssues.Add($"{m.Name}  {m.Problem ?? m.ScanError}");
-            if (m.RequiresNewerModDeck)
-                catalogIssues.Add(L10n.T("ui.action.issues.newerModDeckRequired", m.Name, m.MinModDeckVersion!, ModDeckApi.Version));
-        }
         AddCatalogIssues();
         ReloadProfiles();
+    }
+
+    internal void ResortForLanguage()
+    {
+        if (ReferenceEquals(sortedLanguage, L10n.Language)) return;
+        sortedLanguage = L10n.Language;
+        All.Sort((a, b) =>
+        {
+            int byEnabled = b.WasOn.CompareTo(a.WasOn);
+            return byEnabled != 0 ? byEnabled : L10n.StringComparer.Compare(a.Name, b.Name);
+        });
     }
 
     private void LoadAliases(bool recordError)
@@ -464,6 +555,7 @@ internal sealed class Deck
         try
         {
             var aliases = Options.ReadMap(AliasFile, L10n.T("error.deck.aliases-label"));
+            if (recordError) aliasReadError = null;
             for (int i = 0; i < All.Count; i++)
             {
                 var mod = All[i];
@@ -472,17 +564,33 @@ internal sealed class Deck
         }
         catch (Exception e)
         {
-            if (recordError) catalogIssues.Add(L10n.T("error.deck.read-aliases", e.Message));
+            if (recordError) aliasReadError = e.Message;
         }
     }
 
     // Fast refresh of ModDeck user data (aliases, presets, history, saved options) on a warm cached catalog.
-    internal void RefreshUserData()
+    internal void RefreshUserData(UserDataDirtyFlags flags = UserDataDirtyFlags.All)
     {
-        LoadAliases(recordError: false);
+        if (flags == UserDataDirtyFlags.None) return;
+        if ((flags & UserDataDirtyFlags.Aliases) != 0) LoadAliases(recordError: true);
+        if ((flags & UserDataDirtyFlags.Options) != 0)
+        {
+            for (int i = 0; i < All.Count; i++)
+                if (All[i].Specs.Length > 0) All[i].ReloadSavedOptions(Root);
+        }
+        if ((flags & UserDataDirtyFlags.Profiles) != 0) ReloadProfiles();
+        if ((flags & UserDataDirtyFlags.Language) != 0) ResortForLanguage();
+        RefreshIssues();
+    }
+
+    internal void CommitApplied(HashSet<AbsolutePath> appliedEnabled)
+    {
+        Initial.Clear();
+        Initial.UnionWith(appliedEnabled);
         for (int i = 0; i < All.Count; i++)
-            if (All[i].Specs.Length > 0) All[i].ReloadSavedOptions(Root);
-        ReloadProfiles();
+            All[i].CommitApplied(appliedEnabled.Contains(All[i].Folder));
+        Approved.Clear();
+        (managerMod, managerHasAutoTrust, pinnedIds) = IndexSpecialMods(All);
     }
 
     // A cached catalog owns only committed data; every window gets fresh draft state.
@@ -492,7 +600,7 @@ internal sealed class Deck
     {
         Initial = new(initial);
         sortedLanguage = L10n.Language;
-        bool sameOrder = ReferenceEquals(scanned.sortedLanguage, sortedLanguage) && scanned.Initial.SetEquals(Initial);
+        bool sameOrder = string.Equals(scanned.sortedLanguage, sortedLanguage, StringComparison.Ordinal) && scanned.Initial.SetEquals(Initial);
         var list = new List<Mod>(scanned.All.Count);
         for (int i = 0; i < scanned.All.Count; i++)
         {
@@ -503,6 +611,7 @@ internal sealed class Deck
         (managerMod, managerHasAutoTrust, pinnedIds) = IndexSpecialMods(All);
         MultipleSources = scanned.MultipleSources;
         catalogIssues.AddRange(scanned.catalogIssues);
+        aliasReadError = scanned.aliasReadError;
         AddCatalogIssues();
         Profiles = scanned.Profiles.Select(CopyProfile).ToList();
         Invalid = new(scanned.Invalid);
@@ -540,15 +649,31 @@ internal sealed class Deck
             current.Enable(old.On);
             current.IntroExpanded = old.IntroExpanded;
             current.ConfigExpanded = old.ConfigExpanded;
-            current.CollapsedGroups.Clear();
-            current.CollapsedGroups.UnionWith(old.CollapsedGroups);
+            if (current.HasCollapsedGroups) current.CollapsedGroups.Clear();
+            if (old.HasCollapsedGroups) current.CollapsedGroups.UnionWith(old.CollapsedGroups);
             if (current.On && previous.Approved.Count > 0)
                 Approved.UnionWith(current.Libraries.Where(lib => old.Libraries.Contains(lib) && previous.Approved.Contains(lib)));
         }
+        Dictionary<string, HashSet<AbsolutePath>>? prevEnabledById = null;
         foreach (var group in All.Where(m => m.On).GroupBy(m => m.Id).Where(g => g.Count() > 1))
-            if (!previous.All.Where(m => m.On && m.Id == group.Key).Select(m => m.Folder).ToHashSet().SetEquals(group.Select(m => m.Folder)))
+        {
+            if (prevEnabledById == null)
+            {
+                prevEnabledById = new Dictionary<string, HashSet<AbsolutePath>>(StringComparer.Ordinal);
+                for (int i = 0; i < previous.All.Count; i++)
+                {
+                    var pm = previous.All[i];
+                    if (!pm.On) continue;
+                    if (!prevEnabledById.TryGetValue(pm.Id, out var set))
+                        prevEnabledById[pm.Id] = set = [];
+                    set.Add(pm.Folder);
+                }
+            }
+            if (!prevEnabledById.TryGetValue(group.Key, out var prevFolders) ||
+                !prevFolders.SetEquals(group.Select(m => m.Folder)))
                 throw new InvalidDataException(L10n.T("error.deck.draft-source-changed", group.Key));
-        Active = Profiles.Any(p => p.Name == previous.Active) ? previous.Active : null;
+        }
+        Active = Profiles.FirstOrDefault(p => string.Equals(p.Name, previous.Active, StringComparison.OrdinalIgnoreCase))?.Name;
     }
 
     private static Profile CopyProfile(Profile profile) => profile with
@@ -568,6 +693,16 @@ internal sealed class Deck
     private void AddCatalogIssues()
     {
         Issues.AddRange(catalogIssues);
+        if (aliasReadError != null) Issues.Add(L10n.T("error.deck.read-aliases", aliasReadError));
+        for (int i = 0; i < All.Count; i++)
+        {
+            var m = All[i];
+            if (m.Problem != null || m.ScanError != null) Issues.Add($"{m.Name}  {m.Problem ?? m.ScanError}");
+            for (int j = 0; j < m.OptionWarnings.Count; j++)
+                Issues.Add($"{m.Name}  {m.OptionWarnings[j]}");
+            if (m.RequiresNewerModDeck)
+                Issues.Add(L10n.T("ui.action.issues.newerModDeckRequired", m.Name, m.MinModDeckVersion!, ModDeckApi.Version));
+        }
         if (Initial.Count == 0) return;
         var known = new HashSet<AbsolutePath>(All.Count);
         for (int i = 0; i < All.Count; i++) known.Add(All[i].Folder);
@@ -590,7 +725,7 @@ internal sealed class Deck
         if (name.Length == 0) aliases.Remove(mod.AliasKey);
         else aliases[mod.AliasKey] = name;
         Options.WriteMap(AliasFile, aliases);
-        CatalogCache.Game.MarkUserDataDirty();
+        CatalogCache.Game.MarkUserDataDirty(UserDataDirtyFlags.Aliases);
         mod.Alias = name;
     }
 
@@ -705,7 +840,8 @@ internal sealed class Deck
             for (int i = 0; i < mod.Specs.Length; i++)
             {
                 var spec = mod.Specs[i];
-                if (!mod.LocalOnly(spec.Key)) shared[spec.Key] = map[spec.Key];
+                if (!mod.LocalOnly(spec.Key) && !(mod.Id == Entry.Id && spec.Key == CloudPresetsKey))
+                    shared[spec.Key] = map[spec.Key];
             }
             if (shared.Count != 0) options[mod.Id] = shared;
         }
@@ -718,16 +854,51 @@ internal sealed class Deck
                 sources ??= new(StringComparer.Ordinal);
                 sources[mod.Id] = mod.SourceKey;
             }
-            if (mod.Info.InstallSource == ModInstallSource.Workshop &&
-                ulong.TryParse(mod.Info.SteamID, NumberStyles.None, CultureInfo.InvariantCulture, out ulong wid) && wid != 0)
+            if (mod.Info.InstallSource == ModInstallSource.Workshop)
             {
-                workshop ??= new(StringComparer.Ordinal);
-                workshop[mod.Id] = wid.ToString(CultureInfo.InvariantCulture);
+                string rawWorkshopId = !string.IsNullOrWhiteSpace(mod.Info.SteamID) ? mod.Info.SteamID : mod.Folder.Filename;
+                if (ulong.TryParse(rawWorkshopId, NumberStyles.None, CultureInfo.InvariantCulture, out ulong wid) && wid != 0)
+                {
+                    workshop ??= new(StringComparer.Ordinal);
+                    workshop[mod.Id] = wid.ToString(CultureInfo.InvariantCulture);
+                }
             }
         }
         var modIds = new string[selected.Count];
         for (int i = 0; i < selected.Count; i++) modIds[i] = selected[i].Id;
         return new(name, modIds, options, sources, workshop);
+    }
+
+    // Pre-flight check for installed mods in a preset before triggering Steam Workshop downloads,
+    // so ambiguous copies, pinned conflicts, or invalid option keys/values fail fast before downloading.
+    internal void ValidateInstalledPresetEntries(Profile profile)
+    {
+        var byId = All.ToLookup(m => m.Id, StringComparer.Ordinal);
+        foreach (var id in profile.Mods)
+        {
+            if (!byId.Contains(id)) continue;
+            var matches = byId[id];
+            if (profile.Sources?.TryGetValue(id, out string? source) == true)
+            {
+                matches = matches.Where(m => string.Equals(m.SourceKey, source, StringComparison.OrdinalIgnoreCase));
+                if (!matches.Any()) continue; // Missing exact source copy may still be synced from Workshop.
+            }
+            var choices = matches.ToArray();
+            if (choices.Length > 1) throw new InvalidDataException(L10n.T("error.deck.ambiguous-preset-copy", id));
+            var mod = choices[0];
+            if (byId[id].Any(m => m != mod && m.Pinned)) throw new InvalidDataException(L10n.T("error.deck.pinned-preset-copy", id));
+            if (!profile.Options.TryGetValue(id, out var values)) continue;
+            Dictionary<string, OptionSpec>? specMap = mod.Specs.Length > 6
+                ? mod.Specs.ToDictionary(s => s.Key, StringComparer.Ordinal) : null;
+            foreach (var (key, value) in values)
+            {
+                if (mod.Id == Entry.Id && key is "showIds" or CloudPresetsKey) continue;
+                if (mod.LocalOnly(key)) throw new InvalidDataException(L10n.T("error.deck.preset-auto-trust-forbidden"));
+                var spec = (specMap != null ? specMap.GetValueOrDefault(key) : mod.Specs.FirstOrDefault(s => s.Key == key))
+                    ?? throw new InvalidDataException(L10n.T("error.deck.missing-preset-option", mod.Name, key));
+                _ = Options.Validate(spec, value);
+            }
+        }
     }
 
     // Resolve every ID and validate every value before touching the current draft.
@@ -754,18 +925,21 @@ internal sealed class Deck
                 ? mod.Specs.ToDictionary(s => s.Key, StringComparer.Ordinal) : null;
             foreach (var (key, value) in values)
             {
-                // Old ModDeck presets stored the list's ID display preference.
-                if (mod.Id == Entry.Id && key == "showIds") continue;
+                // Old ModDeck presets stored the list's ID display preference, and cloudPresets is per-machine.
+                if (mod.Id == Entry.Id && key is "showIds" or CloudPresetsKey) continue;
                 if (mod.LocalOnly(key)) throw new InvalidDataException(L10n.T("error.deck.preset-auto-trust-forbidden"));
                 var spec = (specMap != null ? specMap.GetValueOrDefault(key) : mod.Specs.FirstOrDefault(s => s.Key == key))
                     ?? throw new InvalidDataException(L10n.T("error.deck.missing-preset-option", mod.Name, key));
                 edits.Add((mod, spec, Options.Validate(spec, value)));
             }
         }
-        // Local consent is not a preset option. Keep a pending opt-out across previews as well.
+        // Local consent and cloud sync toggle are not preset options. Keep pending edits across previews as well.
         string? consent = managerHasAutoTrust ? managerMod!.Values[Mod.AutoTrustKey] : null;
+        string? cloudDraft = managerMod != null && managerMod.Values.TryGetValue(CloudPresetsKey, out string? cloudVal) ? cloudVal : null;
         Reset();
         if (managerHasAutoTrust && consent != null) managerMod!.Values[Mod.AutoTrustKey] = consent;
+        if (managerMod != null && cloudDraft != null && managerMod.Values.ContainsKey(CloudPresetsKey))
+            managerMod.Values[CloudPresetsKey] = cloudDraft;
         for (int i = 0; i < All.Count; i++) All[i].Enable(entries.Contains(All[i]));
         foreach (var (mod, spec, value) in edits) mod.Set(spec, value);
         Active = profile.Name;

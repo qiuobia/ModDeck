@@ -109,7 +109,6 @@
   "log.entry.missingMenuEntry": "在 {0} 中找不到模組按鈕入口。",
   "log.entry.preloadHookFailed": "無法排程啟動預載，將於開啟時讀取。{0}",
   "log.entry.keepYamlMetadata": "保留 YAML 原始玩法中繼資料。{0}",
-  "log.entry.keepStockMultiplayer": "保留原版連線相容性檢查。{0}",
   "log.entry.openFailed": "無法開啟管理器，切回原版介面。{0}",
   "log.dialog.loadFailed": "無法讀取模組清單。{0}",
   "log.dialog.firstOpenFailed": "無法顯示首次開啟提示。{0}",
@@ -134,5 +133,11 @@
   "error.options.invalid-when-mode": "whenMode 必須是 \"disable\" 或 \"hide\"。",
   "error.options.when-self-reference": "選項「{0}」的 when 條件不能參照自身。",
   "log.rules.newerModDeckRequired": "模組 {0} 宣告需要 ModDeck {1} 或更高版本（目前為 {2}），將繼續嘗試套用已支援的規則。",
-  "error.options.invalid-input-mode": "inputMode 必須是 \"auto\"、\"inline\" 或 \"dialog\"。"
+  "error.options.invalid-input-mode": "inputMode 必須是 \"auto\"、\"inline\" 或 \"dialog\"。",
+  "error.options.invalid-sync": "sync 必須是布林值。",
+  "error.import.archive-too-large": "壓縮檔超出了允許的大小或檔案數量上限。",
+  "error.options.when-cycle": "選項「{0}」的 when 條件存在循環相依。",
+  "log.rules.missingActions": "{0} 的宣告式規則檔案「{1}」缺少 Actions 節點，已略過。",
+  "error.import.target-in-use": "無法取代「{0}」，其檔案正在被使用中。請關閉佔用該目錄的程式或重新啟動遊戲後再試。",
+  "error.import.duplicate-entry": "壓縮檔包含在忽略大小寫的檔案系統上衝突的重複路徑，未取代現有模組。"
 }

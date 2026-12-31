@@ -1,7 +1,7 @@
 ID = moddeck.manager
 Name = "ModDeck · Mod Manager / 模组管理器"
-Version = "1.2.0"
+Version = "1.3.0"
 Author = "阡陌"
 CompatibleGameVersions = ["0.30.5a"]
 ModifiesGameplay = false
-Description = "Save, search, and switch presets, set local nicknames, view mod descriptions and icons, and edit mod options. Click the settings gear at the top right to return to the stock UI. Supports per-file or batch DLL approval; automatic trust is off by default. Includes restricted multiplayer compatibility for YAML-only and non-YAML lobbies. Requires Yet Another Mod Loader 1.4.4.\n\n保存、搜索和切换样板，设置本地备注，查看图文简介和编辑模组选项。点击右上角的设置齿轮可以回到原版界面。支持逐项或批量确认 DLL，自动信任默认关闭。兼容 YAML-only 与无 YAML 房间的受限联机适配。需要 Yet Another Mod Loader 1.4.4。"
+Description = "Save, search, switch, and Steam Cloud-sync presets (mod lists and options only; never DLL trust or local paths), set local nicknames, view mod descriptions and icons, and edit mod options. Supports one-click multiplayer mod & syncable option sync, customizable docked/floating bottom bars, single-window scrollable confirmations, and per-file or batch DLL approval (auto-trust is off by default). Click the top-right settings gear to return to the stock UI. Requires Yet Another Mod Loader 1.4.4.\n\n保存、搜索、切换并通过 Steam 云存档同步样板（仅同步模组列表与配置，不同步 DLL 信任与本地路径），设置本地备注、查看图文简介并编辑模组选项。支持联机模组与可同步配置一键同步、可自定义固定/悬浮底部工具栏、单窗滚动确认弹窗，以及逐项或批量确认 DLL（自动信任默认关闭）。点击右上角设置齿轮可随时回到原版界面。需要 Yet Another Mod Loader 1.4.4。"

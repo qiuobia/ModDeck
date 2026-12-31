@@ -18,46 +18,57 @@ namespace ModDeck;
 
 internal sealed partial class DeckDialog : DialogBase
 {
+    internal enum BannerTone { Info, Success, Warning, Error }
+
     private const double SearchDebounceMs = 160.0;
-    private const double SidebarHintPulseSeconds = 2.8;
     private readonly WindowBox window = new();
     private readonly ScrollBox presets, list, details;
     private readonly SimpleBox profileHeader, listHeader, rightBottom;
-    private readonly SimpleBox listActionDock, statusDock, detailsTabDock, detailsDefaultsDock, sidebarHintDock;
-    private readonly Button sidebarButton, sidebarHintBtn, detailsSplitter, sidebarSplitter;
+    private readonly SimpleBox listActionDock, detailsTabDock, bannerDock;
+    private readonly Label bannerLabel;
+    private readonly Button bannerActionButton, bannerCloseButton;
+    private string? bannerKey;
+    private Func<Task>? bannerAsyncAction;
+    private Action? bannerSyncAction;
+    private Action? bannerOnDismiss;
+    private double bannerAutoDismissSec;
+    private double bannerElapsedSec;
+    private long bannerLastTick;
+    private WidgetDelegatedRenderer? listDockBlur, detailsTabDockBlur;
+    private bool? appliedListFloating, appliedDetailsFloating;
+    private readonly Button sidebarButton, detailsSplitter, sidebarSplitter;
     private bool sidebarOpen = true;
+    private bool sidebarAutoCollapsed;
+    private bool sidebarUserOverrodeNarrow;
     private float sidebarProgress = 1f;
     private bool sidebarAnimActive;
     private long sidebarAnimStartTick;
     private float sidebarAnimFrom, sidebarAnimTo;
     private const double SidebarAnimDurationMs = 240.0;
     private float detailsSplit = 0.61f;
+    private float effectiveDetailsSplit = 0.61f;
     private float? customSidebarSplit;
     private int draggingSplitter;
     private float dragStartMouseX, dragStartSplit, lastDragMouseX = float.NaN;
     private long lastDetailsSplitClickTick, lastSidebarSplitClickTick;
     private float lastDetailsRightInset = -1f, lastDetailsSplit = -1f;
     private float lastListRightInset = -1f, lastListSplit = -1f, lastListEnd = -1f, lastListWinW = -1f;
-    private string? lastStatusTextMeasured;
-    private float cachedStatusDesiredW = 180f;
-    private string? lastDefaultsTextMeasured;
-    private float cachedDefaultsW = 120f;
-    private bool sidebarHintStyled;
-    private bool sidebarHintPulsing;
-    private long sidebarHintStartTick;
     private bool docksStyled;
     private Image? loadSpinner;
     private bool spinnerActive;
     private long spinnerStartTick;
     private int hydrateVersion;
-    private static readonly HashSet<string> SidebarHintSeen = new(StringComparer.OrdinalIgnoreCase);
+    private bool subscribedWorkshopEvent;
+    private bool applyingScrollOffset;
+    private bool listHydrationComplete = true;
     private static (GraphicsManager Graphics, DeckDialog Shell)? standbyShell;
     private static int standbyWarmupVersion;
     private readonly TextSearchField search = new();
     private readonly TextSearchField profileSearch = new();
+    private readonly Label searchPlaceholder, profileSearchPlaceholder;
     private readonly Label profileTitle, listCaption, listTitle, detailTitle;
     private readonly Button saveButton, sortButton, manageButton, importButton, filterButton, moreButton, markButton, unmarkButton;
-    private readonly Button status, resetButton, trustButton, discardButton, finishButton, aliasButton, folderButton;
+    private readonly Button status, resetButton, trustButton, discardButton, finishButton, aliasButton, folderButton, workshopButton;
     private readonly ToggleButton detailsToggle;
     private readonly Action resizeColumns;
     private Deck deck;
@@ -77,6 +88,18 @@ internal sealed partial class DeckDialog : DialogBase
     private string language, rawLanguage;
     private Action? activeInlineCancel;
     private Action<int>? activeSliderStep;
+    private TextSearchField? focusedSearchField;
+    private bool uiStateApplied;
+    private string? uiStateRoot;
+    private bool windowHasCustomBounds;
+    private Vector2? desiredWindowSize;
+    private Vector2? desiredWindowLocation;
+    private bool applyingSavedUiState;
+    private string? savedSelectedModFolder;
+    private string? savedSelectedTab;
+    private float? pendingListScroll;
+    private float? pendingPresetsScroll;
+    private UiStateData lastSavedUiState = new(true, null, 0.61f, nameof(ProfileSort.Modified), nameof(ModFilter.All));
 
     public DeckDialog() : this(new Deck(Entry.Root), loading: true) { }
 
@@ -99,11 +122,63 @@ internal sealed partial class DeckDialog : DialogBase
         window.BoundsProvider = RootWidget;
         window.AutoClose = false;
         window.CloseButton.Clicked += (_, _) => Run(() => Finish());
+        window.DragController.DragEnded += (_, _) =>
+        {
+            windowHasCustomBounds = true;
+            desiredWindowSize = window.Size;
+            desiredWindowLocation = window.Location;
+            SaveUiStateNow();
+        };
+        window.ResizeController.EdgeDragEnded += (_, _) =>
+        {
+            windowHasCustomBounds = true;
+            desiredWindowSize = window.Size;
+            desiredWindowLocation = window.Location;
+            SaveUiStateNow();
+        };
         window.ScrollBarController.ShowHorizontal = window.ScrollBarController.ShowVertical = ScrollBarShowMode.Never;
         AddChild(window);
 
         var top = Bar(46, DockMode.Top);
         window.DockedChildren.Add(top);
+
+        bannerDock = new SimpleBox { DockMode = DockMode.Top, Height = 36f, SelfActive = false };
+        bannerDock.Children.BorderPadding = new Borders(4f, 3f, 4f, 3f);
+        bannerLabel = TextLine("", 14);
+        bannerLabel.TextRenderer.HAlignment = HAlignment.Left;
+        bannerLabel.TextRenderer.VAlignment = VAlignment.Center;
+        bannerLabel.TextRenderer.OversizeMode = OversizeMode.Ellipses;
+        bannerDock.AddChild(bannerLabel);
+        bannerActionButton = MakeButton("", Style.Normal);
+        bannerActionButton.Height = 26f;
+        ForEachTextState(bannerActionButton, r =>
+        {
+            r.FontSize = 14;
+            r.OversizeMode = OversizeMode.Shrink;
+            r.Padding = new Borders(8, 0, 8, 0);
+        });
+        bannerActionButton.SelfActive = false;
+        bannerActionButton.Clicked += (_, _) =>
+        {
+            var asyncAct = bannerAsyncAction;
+            var syncAct = bannerSyncAction;
+            var key = bannerKey;
+            DismissBanner(key, invokeCallback: false);
+            if (asyncAct != null) Run(asyncAct);
+            else if (syncAct != null) Guard(syncAct);
+        };
+        bannerDock.AddChild(bannerActionButton);
+        bannerCloseButton = MakeButton("×", Style.Flat);
+        bannerCloseButton.Height = 26f;
+        ForEachTextState(bannerCloseButton, r =>
+        {
+            r.FontSize = 15;
+            r.Padding = Borders.Zero;
+        });
+        bannerCloseButton.Clicked += (_, _) => DismissBanner(bannerKey, invokeCallback: true);
+        bannerDock.AddChild(bannerCloseButton);
+        bannerDock.ScreenRectSizeChanged += (_, _) => LayoutBanner();
+        window.DockedChildren.Add(bannerDock);
         profileHeader = Place(top, Row(40), 0, 19);
         profileTitle = Place(profileHeader, TextLine(L10n.T("ui.dialog.presets"), 18), 0, 0);
         profileTitle.TextRenderer.OversizeMode = OversizeMode.Shrink;
@@ -135,10 +210,11 @@ internal sealed partial class DeckDialog : DialogBase
         moreButton = SquareAtRight(top, Btn("", MoreMenu));
         toolbar.Settings(moreButton);
 
-        // Presets sidebar (open by default, collapsible) and mod list extend full height to window bottom.
+        // Presets sidebar (open by default, collapsible), mod list and details pane.
         presets = Pane(0, 19);
         list = Pane(19, 42);
-        list.Children.BorderPadding = new Borders(7, 7, 7, 104);
+        list.Rect = new Rect(2, 0, -4, -52);
+        list.Children.BorderPadding = new Borders(7);
         details = Pane(61, 39);
         details.Rect = new Rect(2, 0, -4, -52);
         details.Children.WidgetPadding = new Vector2(3);
@@ -159,30 +235,18 @@ internal sealed partial class DeckDialog : DialogBase
         rightBottom.AddChild(finishButton);
         window.AddChild(rightBottom);
 
-        // Floating C2-squircle Gaussian-blurred action dock over bottom of mod list (styled lazily after open animation).
-        listActionDock = CreateDockPlaceholder(5f);
+        // Single-row bottom bar for mod list: [status] [Revert] [Trust all] (docked by default, optional frosted float).
+        listActionDock = CreateDockPlaceholder(0f);
+        status = Btn("", ReviewChanges, Style.Flat, true);
         resetButton = Btn(L10n.T("ui.dialog.revert"), () => { deck.Reset(); Refresh(); });
-        resetButton.AnchorRect = new Rect(0f, 0f, .5f, 1f);
-        resetButton.Rect = new Rect(2, 2, -6, -4);
-        listActionDock.AddChild(resetButton);
         trustButton = AsyncBtn(L10n.T("ui.dialog.trust"), ApproveAll);
-        trustButton.AnchorRect = new Rect(.5f, 0f, .5f, 1f);
-        trustButton.Rect = new Rect(4, 2, -6, -4);
+        listActionDock.AddChild(status);
+        listActionDock.AddChild(resetButton);
         listActionDock.AddChild(trustButton);
         window.AddChild(listActionDock);
 
-        // Compact floating C2-squircle Gaussian-blurred status pill directly above the left edge of listActionDock.
-        statusDock = CreateDockPlaceholder(5f);
-        status = Btn("", ReviewChanges, Style.Flat, true);
-        status.AnchorRect = new Rect(0, 0, 1, 1);
-        status.Rect = new Rect(2, 2, -4, -4);
-        statusDock.AddChild(status);
-        window.AddChild(statusDock);
-
         detailsTabDock = CreateDockPlaceholder(5f);
-        detailsDefaultsDock = CreateDockPlaceholder(4f);
         window.AddChild(detailsTabDock);
-        window.AddChild(detailsDefaultsDock);
 
         // Draggable internal vertical border splitters (list <-> details, and sidebar <-> list when open).
         detailsSplitter = CreateSplitterHandle();
@@ -193,80 +257,87 @@ internal sealed partial class DeckDialog : DialogBase
         window.AddChild(detailsSplitter);
         window.AddChild(sidebarSplitter);
 
-        // First-time upgrade callout anchored directly below the sidebar toggle button (styled lazily only if shown).
-        sidebarHintDock = new SimpleBox { SelfActive = false };
-        sidebarHintDock.Children.BorderPadding = new Borders(0);
-        sidebarHintBtn = Btn("", () =>
-        {
-            AcknowledgeSidebarHint();
-            if (sidebarOpen) ToggleSidebar();
-        });
-        sidebarHintBtn.AnchorRect = new Rect(0, 0, 1, 1);
-        sidebarHintBtn.Rect = Rect.Zero;
-        sidebarHintDock.AddChild(sidebarHintBtn);
-        window.AddChild(sidebarHintDock);
-
         // Apply sidebar + draggable internal splitters cleanly to all panes, headers, and floating docks in lockstep.
         void ResizeColumns()
         {
             float availW = Math.Max(400f, window.ScreenRect.Width - 24f);
-            float minDetails = Math.Min(0.42f, 260f / availW);
-            float minList = Math.Min(0.38f, 220f / availW);
-            float minSidebar = Math.Clamp(Math.Max(222f, saveButton.Left + 108f) / availW, .19f, .30f);
+            bool narrowWindow = availW < 720f;
+            if (!narrowWindow)
+            {
+                sidebarAutoCollapsed = false;
+                sidebarUserOverrodeNarrow = false;
+            }
+            else if (sidebarOpen && !sidebarUserOverrodeNarrow)
+            {
+                sidebarAutoCollapsed = true;
+            }
+
+            float effectiveSidebarProg = sidebarAutoCollapsed ? 0f : sidebarProgress;
+            float minDetails = availW >= 820f ? Math.Min(0.42f, 260f / availW) : Math.Min(0.38f, 256f / availW);
+            float minList = availW >= 820f ? Math.Min(0.38f, 220f / availW) : Math.Min(0.36f, 210f / availW);
+            float minSidebar = availW >= 820f
+                ? Math.Clamp(Math.Max(222f, saveButton.Left + 108f) / availW, .19f, .30f)
+                : Math.Clamp(Math.Max(176f, saveButton.Left + 88f) / availW, .19f, .27f);
 
             float maxSidebar = Math.Max(minSidebar, 1f - minDetails - minList);
             float targetSidebar = Math.Clamp(customSidebarSplit ?? minSidebar, minSidebar, maxSidebar);
-            float curSplit = targetSidebar * sidebarProgress;
+            float curSplit = targetSidebar * effectiveSidebarProg;
 
             float minDetailsSplit = Math.Min(1f - minDetails, curSplit + minList);
-            float prevDetails = detailsSplit;
-            detailsSplit = Math.Clamp(detailsSplit, minDetailsSplit, 1f - minDetails);
-            bool detailsMoved = Math.Abs(detailsSplit - prevDetails) > 0.0001f || Math.Abs(detailsSplit - lastDetailsSplit) > 0.0005f;
+            float prevEffective = effectiveDetailsSplit;
+            effectiveDetailsSplit = Math.Clamp(detailsSplit, minDetailsSplit, 1f - minDetails);
+            bool detailsMoved = Math.Abs(effectiveDetailsSplit - prevEffective) > 0.0001f || Math.Abs(effectiveDetailsSplit - lastDetailsSplit) > 0.0005f;
 
-            bool showSidebar = sidebarProgress > 0.004f;
+            bool showSidebar = effectiveSidebarProg > 0.004f;
             profileHeader.SelfActive = presets.SelfActive = showSidebar;
-            profileHeader.SelfInputActive = presets.SelfInputActive = !loading && sidebarOpen && sidebarProgress > 0.5f;
+            profileHeader.SelfInputActive = presets.SelfInputActive = !this.loading && sidebarOpen && !sidebarAutoCollapsed && effectiveSidebarProg > 0.5f;
             if (showSidebar)
             {
                 float w = Math.Max(0.001f, curSplit);
                 profileHeader.AnchorRect = presets.AnchorRect = new Rect(0, 0, w, 1);
-                var alpha = new Color(1f, 1f, 1f, Math.Clamp(sidebarProgress * 1.15f, 0f, 1f));
+                var alpha = new Color(1f, 1f, 1f, Math.Clamp(effectiveSidebarProg * 1.15f, 0f, 1f));
                 profileHeader.RenderSettings.ColorScale = alpha;
                 presets.RenderSettings.ColorScale = alpha;
             }
 
-            float listSpan = Math.Max(0.12f, detailsSplit - curSplit);
-            float detailsSpan = Math.Max(0.18f, 1f - detailsSplit);
+            float listSpan = Math.Max(0.12f, effectiveDetailsSplit - curSplit);
+            float detailsSpan = Math.Max(0.18f, 1f - effectiveDetailsSplit);
             listHeader.AnchorRect = list.AnchorRect = new Rect(curSplit, 0, listSpan, 1);
             if (detailsMoved || lastDetailsRightInset < 0f)
             {
-                detailTitle.AnchorRect = new Rect(detailsSplit, 0, detailsSpan, 1);
-                details.AnchorRect = new Rect(detailsSplit, 0, detailsSpan, 1);
-                rightBottom.AnchorRect = new Rect(detailsSplit, 1f, detailsSpan, 0f);
-                detailsSplitter.AnchorRect = new Rect(detailsSplit, 0f, 0f, 1f);
+                detailTitle.AnchorRect = new Rect(effectiveDetailsSplit, 0, detailsSpan, 1);
+                details.AnchorRect = new Rect(effectiveDetailsSplit, 0, detailsSpan, 1);
+                rightBottom.AnchorRect = new Rect(effectiveDetailsSplit, 1f, detailsSpan, 0f);
+                detailsSplitter.AnchorRect = new Rect(effectiveDetailsSplit, 0f, 0f, 1f);
             }
 
-            sidebarSplitter.SelfActive = sidebarOpen && sidebarProgress > 0.9f;
+            sidebarSplitter.SelfActive = sidebarOpen && !sidebarAutoCollapsed && effectiveSidebarProg > 0.9f;
             sidebarSplitter.AnchorRect = new Rect(curSplit, 0f, 0f, 1f);
 
-            LayoutListDocks(curSplit, detailsSplit, force: true);
+            LayoutHeader(Math.Max(140f, availW * listSpan));
+            LayoutListDocks(curSplit, effectiveDetailsSplit, force: true);
             if (detailsMoved || lastDetailsRightInset < 0f) LayoutDetailsDocks(force: true);
-            LayoutSidebarHint();
         }
         resizeColumns = ResizeColumns;
+        RootWidget.ScreenRectSizeChanged += (_, _) => ClampWindowToScreen();
         window.ScreenRectSizeChanged += (_, _) =>
         {
             lastDetailsRightInset = -1f;
             ResizeColumns();
         };
-        list.ScrollBarController.ScrollBarsRefreshed += (_, _) => LayoutListDocks();
+        presets.VerticalScrollBar.ValueChanged += (_, _) => { if (!applyingScrollOffset) pendingPresetsScroll = null; };
+        list.VerticalScrollBar.ValueChanged += (_, _) => { if (!applyingScrollOffset) pendingListScroll = null; };
+        presets.ScrollBarController.ScrollBarsRefreshed += (_, _) => TryApplyPendingPresetsScroll();
+        list.ScrollBarController.ScrollBarsRefreshed += (_, _) => { LayoutListDocks(); TryApplyPendingListScroll(); };
         details.ScrollBarController.ScrollBarsRefreshed += (_, _) => LayoutDetailsDocks();
         ResizeColumns();
 
         var profileTools = Bar(46, DockMode.Top);
         Place(profileTools, profileSearch, 0, 100).Right -= 42;
+        profileSearchPlaceholder = AttachPlaceholder(profileSearch, L10n.T("ui.dialog.searchPresetsPlaceholder"));
         Hint(profileSearch, L10n.T("ui.dialog.searchPresets"));
         profileSearch.TextChanged += (_, _) => QueueProfileSearch();
+        WireSearchFocus(profileSearch);
         sortButton = SquareAtRight(profileTools, Btn("", SortMenu));
         toolbar.Sort(sortButton);
         presets.DockedChildren.Insert(0, profileTools);
@@ -280,6 +351,7 @@ internal sealed partial class DeckDialog : DialogBase
         list.DockedChildren.Insert(0, selection);
         var tools = Bar(46, DockMode.Top);
         Place(tools, search, 0, 100);
+        searchPlaceholder = AttachPlaceholder(search, L10n.T("ui.dialog.searchModsPlaceholder"));
         Hint(search, L10n.T("ui.dialog.searchMods"));
         filterButton = Place(tools, Btn(FilterLabel(filter) + "  ▾", FilterMenu), 100, 0);
         void ResizeFilter()
@@ -298,7 +370,13 @@ internal sealed partial class DeckDialog : DialogBase
         Hint(filterButton, L10n.T("ui.dialog.filterHint"));
         list.DockedChildren.Insert(0, tools);
         var actions = Bar(42, DockMode.Top);
-        detailsToggle = Place(actions, new ToggleButton(ToggleButton.Style.Expander) { Text = L10n.T("ui.dialog.showDetails"), IsSelected = false }, 0, 52);
+        var actionsLeft = new SimpleBox();
+        actionsLeft.NineSlice.Flags = NineSliceFlags.None;
+        actionsLeft.Children.BorderPadding = Borders.Zero;
+        actionsLeft.AnchorRect = new Rect(0, 0, 1, 1);
+        actionsLeft.Rect = new Rect(0, 0, -38, 0);
+        actions.AddChild(actionsLeft);
+        detailsToggle = Place(actionsLeft, new ToggleButton(ToggleButton.Style.Expander) { Text = L10n.T("ui.dialog.showDetails"), IsSelected = false }, 0, 48);
         detailsToggle.ToggleRectController.InnerRectSize = new Vector2(16);
         ForEachTextState(detailsToggle, r =>
         {
@@ -308,11 +386,15 @@ internal sealed partial class DeckDialog : DialogBase
             r.OversizeMode = OversizeMode.Shrink;
         });
         detailsToggle.SelectionChanged += (_, _) => Guard(OnDetailsToggleChanged);
-        aliasButton = Place(actions, AsyncBtn(L10n.T("ui.dialog.alias"), () => selected is { } m ? Rename(m) : Task.CompletedTask, Style.Flat), 52, 23);
-        folderButton = Place(actions, Btn(L10n.T("ui.dialog.openFolder"), () => { if (selected != null) Util.ShellExecute(selected.Folder.ToString()); }, Style.Flat), 75, 25);
+        aliasButton = Place(actionsLeft, AsyncBtn(L10n.T("ui.dialog.alias"), () => selected is { } m ? Rename(m) : Task.CompletedTask, Style.Flat), 48, 25);
+        folderButton = Place(actionsLeft, Btn(L10n.T("ui.dialog.openFolder"), () => { if (selected != null) Util.ShellExecute(selected.Folder.ToString()); }, Style.Flat), 73, 27);
         Hint(folderButton, L10n.T("ui.dialog.openFolderHint"));
+        workshopButton = SquareAtRight(actions, Btn("", () => { if (selected != null) OpenWorkshop(selected); }, Style.Flat));
+        toolbar.Workshop(workshopButton);
+        Hint(workshopButton, L10n.T("ui.lists.menu.workshopHint"));
         details.DockedChildren.Insert(0, actions);
         search.TextChanged += (_, _) => QueueListSearch();
+        WireSearchFocus(search);
         RootWidget.BeforeFrameInput += (_, _) =>
         {
             if (spinnerActive && loadSpinner != null)
@@ -320,25 +402,39 @@ internal sealed partial class DeckDialog : DialogBase
                 double sec = Stopwatch.GetElapsedTime(spinnerStartTick).TotalSeconds;
                 loadSpinner.RenderSettings.Rotation = (float)(sec * Math.PI * 2.0);
             }
+            TickBanner();
+            TickSyncProgress();
             TickSplitters();
             if (sidebarAnimActive) TickSidebar();
             if (pageAnimActive) TickPageTransition();
-            if (sidebarHintPulsing) TickSidebarHint();
         };
         RootWidget.AfterFrameInput += (_, _) =>
         {
             if (busy || App.Director.PeekState() != this) return;
             RefreshLanguage();
-            if (loading) return;
+            if (this.loading) return;
             if (listSearchPending || profileSearchPending) FlushSearches(Stopwatch.GetTimestamp());
             if (focusedInlineField != null)
             {
                 if (App.Keyboard.ViEscape.WasPressed) activeInlineCancel?.Invoke();
             }
-            else if (activeSliderStep != null && !search.FocusController.IsFocused && !profileSearch.FocusController.IsFocused)
+            else if (focusedSearchField != null)
             {
-                if (App.Keyboard.ViLeftArrow.WasPressed) activeSliderStep(-1);
-                if (App.Keyboard.ViRightArrow.WasPressed) activeSliderStep(1);
+                if (App.Keyboard.ViEscape.WasPressed) HandleSearchEscape(focusedSearchField);
+            }
+            else if (activeMenu == null && !search.FocusController.IsFocused && !profileSearch.FocusController.IsFocused)
+            {
+                if (activeSliderStep != null)
+                {
+                    if (App.Keyboard.ViLeftArrow.WasPressed) activeSliderStep(-1);
+                    if (App.Keyboard.ViRightArrow.WasPressed) activeSliderStep(1);
+                }
+                else if (App.Keyboard.ViSpace.WasPressed && selected is { Pinned: false } currentMod)
+                {
+                    Guard(() => Toggle(currentMod, !currentMod.On));
+                }
+                if (App.Keyboard.ViUpArrow.WasPressed) Guard(() => MoveSelectionBy(-1));
+                if (App.Keyboard.ViDownArrow.WasPressed) Guard(() => MoveSelectionBy(1));
             }
             if (App.Keyboard.ViControl.IsDown && App.Keyboard.ViF.WasPressed) search.FocusController.RequestFocus();
             if (App.Keyboard.ViF1.WasPressed) Run(Help);
@@ -347,25 +443,429 @@ internal sealed partial class DeckDialog : DialogBase
         {
             SetPanesEnabled(false);
             status.SelfInputActive = resetButton.SelfInputActive = trustButton.SelfInputActive = discardButton.SelfInputActive = false;
-            detailsToggle.SelfInputActive = aliasButton.SelfInputActive = folderButton.SelfInputActive = false;
+            detailsToggle.SelfInputActive = aliasButton.SelfInputActive = folderButton.SelfInputActive = workshopButton.SelfInputActive = false;
             finishButton.Text = L10n.T("ui.dialog.close");
+            listActionDock.NineSlice.Flags = NineSliceFlags.None;
+            listActionDock.Children.BorderPadding = new Borders(0, 4, 0, 2);
+            StyleDockedStatusButton(status);
+            StyleDockedActionButton(resetButton);
+            StyleDockedActionButton(trustButton);
+            status.Text = L10n.T("ui.dialog.loading");
+            listActionDock.SelfActive = true;
+            LayoutListDocks(force: true);
             ShowLoadStatus(L10n.T("ui.dialog.loading"), spinning: true);
         }
         else
         {
             EnsureDocksStyled();
-            selected = InitialSelection();
+            ApplySavedUiState(deck.Root, applyWindowBounds: false);
+            selected = RestoreSavedSelection() ?? InitialSelection();
             Refresh(true);
-            MaybeShowSidebarHint();
+            ApplyPendingScrollOffsets();
         }
         WidgetRules.AddDialogTweens(this, window);
         AddFastBlur(window, Math.Max(2, WidgetRules.Instance.BlurPasses),
-            isAnimating: () => RootWidget.Animator.HasActiveInfluencers, stableFullViewport: true);
+            isAnimating: IsUiAnimating, stableFullViewport: true);
         RootWidget.RenderingDeactivated += (_, _) => { pictures.Dispose(); toolbar.Dispose(); };
+    }
+
+    private bool IsUiAnimating() =>
+        RootWidget.Animator.HasActiveInfluencers || sidebarAnimActive || draggingSplitter != 0 || pageAnimActive;
+
+    private static Label AttachPlaceholder(TextSearchField field, string text)
+    {
+        var placeholder = TextLine(text, 14);
+        placeholder.SelfInputActive = false;
+        placeholder.InputBlockMode = InputBlockMode.Never;
+        placeholder.TextRenderer.Color = Hex(102, 114, 128);
+        placeholder.TextRenderer.Padding = new Borders(30, 0, 28, 0);
+        placeholder.AnchorRect = AnchorPresets.Fill;
+        placeholder.Rect = Rect.Zero;
+        placeholder.SelfActive = string.IsNullOrEmpty(field.Text);
+        field.AddChild(placeholder);
+        field.TextChanged += (_, _) => placeholder.SelfActive = string.IsNullOrEmpty(field.Text);
+        return placeholder;
+    }
+
+    internal void ShowBanner(
+        string message,
+        BannerTone tone = BannerTone.Info,
+        string? actionText = null,
+        Func<Task>? onAction = null,
+        double? autoDismissSeconds = 6.0,
+        Action? onDismiss = null,
+        string? key = null)
+        => ShowBannerCore(message, tone, actionText, onAction, null, autoDismissSeconds, onDismiss, key);
+
+    internal void ShowBanner(
+        string message,
+        BannerTone tone,
+        string? actionText,
+        Action? onAction,
+        double? autoDismissSeconds = 6.0,
+        Action? onDismiss = null,
+        string? key = null)
+        => ShowBannerCore(message, tone, actionText, null, onAction, autoDismissSeconds, onDismiss, key);
+
+    private void ShowBannerCore(
+        string message,
+        BannerTone tone,
+        string? actionText,
+        Func<Task>? asyncAction,
+        Action? syncAction,
+        double? autoDismissSeconds,
+        Action? onDismiss,
+        string? key)
+    {
+        bannerKey = key;
+        bannerAsyncAction = asyncAction;
+        bannerSyncAction = syncAction;
+        bannerOnDismiss = onDismiss;
+        bannerAutoDismissSec = autoDismissSeconds is > 0 ? autoDismissSeconds.Value : 0.0;
+        bannerElapsedSec = 0.0;
+        bannerLastTick = Stopwatch.GetTimestamp();
+
+        var (fill, border, textColor) = tone switch
+        {
+            BannerTone.Success => (BannerSuccessFill, BannerSuccessBorder, BannerSuccessText),
+            BannerTone.Warning => (AmberBg, AmberBorder, AmberText),
+            BannerTone.Error => (WarnBg, WarnBorder, WarnText),
+            _ => (BannerInfoFill, BannerInfoBorder, BannerInfoText)
+        };
+        PaintBox(bannerDock.NineSlice, fill, border);
+        bannerLabel.Text = message ?? "";
+        bannerLabel.TextRenderer.Color = textColor;
+        Hint(bannerLabel, message ?? "");
+
+        bool hasAction = !string.IsNullOrWhiteSpace(actionText) && (asyncAction != null || syncAction != null);
+        bannerActionButton.Text = hasAction ? actionText! : "";
+        bannerActionButton.SelfActive = hasAction;
+        bannerDock.SelfActive = true;
+        LayoutBanner();
+    }
+
+    internal void DismissBanner(string? key = null, bool invokeCallback = true)
+    {
+        if (!bannerDock.SelfActive) return;
+        if (key != null && !string.Equals(bannerKey, key, StringComparison.Ordinal)) return;
+        var cb = invokeCallback ? bannerOnDismiss : null;
+        bannerKey = null;
+        bannerAsyncAction = null;
+        bannerSyncAction = null;
+        bannerOnDismiss = null;
+        bannerAutoDismissSec = 0.0;
+        bannerElapsedSec = 0.0;
+        bannerDock.SelfActive = false;
+        cb?.Invoke();
+    }
+
+    private void LayoutBanner()
+    {
+        if (!bannerDock.SelfActive) return;
+        bannerCloseButton.AnchorRect = new Rect(1f, 0.5f, 0f, 0f);
+        bannerCloseButton.Rect = new Rect(-30f, -13f, 26f, 26f);
+        if (bannerActionButton.SelfActive)
+        {
+            float actW = Math.Clamp(MathF.Ceiling(EstimateTextWidth(bannerActionButton.Text, 14) * 1.08f) + 22f, 72f, 168f);
+            bannerActionButton.AnchorRect = new Rect(1f, 0.5f, 0f, 0f);
+            bannerActionButton.Rect = new Rect(-(36f + actW), -13f, actW, 26f);
+            bannerLabel.AnchorRect = new Rect(0f, 0f, 1f, 1f);
+            bannerLabel.Rect = new Rect(10f, 0f, -(46f + actW), 0f);
+        }
+        else
+        {
+            bannerLabel.AnchorRect = new Rect(0f, 0f, 1f, 1f);
+            bannerLabel.Rect = new Rect(10f, 0f, -40f, 0f);
+        }
+    }
+
+    private void TickBanner()
+    {
+        if (!bannerDock.SelfActive || bannerAutoDismissSec <= 0.0) return;
+        long now = Stopwatch.GetTimestamp();
+        double dt = Stopwatch.GetElapsedTime(bannerLastTick, now).TotalSeconds;
+        bannerLastTick = now;
+        if (App.Director.PeekState() != this || bannerDock.IsMouseOver) return;
+        bannerElapsedSec += Math.Min(dt, 0.25);
+        if (bannerElapsedSec >= bannerAutoDismissSec)
+            DismissBanner(key: null, invokeCallback: false);
+    }
+
+    private void WireSearchFocus(TextSearchField field)
+    {
+        field.FocusController.Focused += (_, _) =>
+        {
+            focusedSearchField = field;
+            finishButton.Hotkey = null;
+        };
+        field.FocusController.Defocused += (_, _) =>
+        {
+            if (focusedSearchField != field) return;
+            focusedSearchField = null;
+            AddOneTimePreInputCallback(_ =>
+            {
+                if (focusedInlineField == null && focusedSearchField == null)
+                    finishButton.Hotkey = Inputs.General.Cancel;
+            });
+        };
+    }
+
+    internal bool HandleSearchEscape(TextSearchField field)
+    {
+        if (!string.IsNullOrEmpty(field.Text))
+        {
+            field.Text = "";
+            return true;
+        }
+        field.FocusController.RelinquishFocus();
+        return false;
+    }
+
+    private void ResetUiStateForReopen()
+    {
+        uiStateApplied = false;
+        uiStateRoot = null;
+        windowHasCustomBounds = false;
+        desiredWindowSize = null;
+        desiredWindowLocation = null;
+        sidebarAutoCollapsed = false;
+        sidebarUserOverrodeNarrow = false;
+        savedSelectedModFolder = null;
+        savedSelectedTab = null;
+        pendingListScroll = null;
+        pendingPresetsScroll = null;
+        DismissBanner(key: null, invokeCallback: false);
+    }
+
+    private void ApplySavedUiState(string root, bool applyWindowBounds)
+    {
+        if (!applyWindowBounds && uiStateApplied && string.Equals(uiStateRoot, root, StringComparison.OrdinalIgnoreCase)) return;
+        var saved = UiState.Load(root);
+        applyingSavedUiState = true;
+        try
+        {
+            if (applyWindowBounds) ApplyWindowBounds(saved);
+            if (uiStateApplied && string.Equals(uiStateRoot, root, StringComparison.OrdinalIgnoreCase)) return;
+            uiStateApplied = true;
+            uiStateRoot = root;
+            if (saved.SidebarOpen is { } open)
+            {
+                sidebarOpen = open;
+                sidebarProgress = open ? 1f : 0f;
+                sidebarAnimActive = false;
+                Hint(sidebarButton, L10n.T(sidebarOpen ? "ui.dialog.sidebarCloseHint" : "ui.dialog.sidebarOpenHint"));
+            }
+            if (saved.SidebarSplit is { } sSplit) customSidebarSplit = sSplit;
+            if (saved.DetailsSplit is { } dSplit) detailsSplit = effectiveDetailsSplit = dSplit;
+            if (!string.IsNullOrEmpty(saved.ProfileOrder) && Enum.TryParse<ProfileSort>(saved.ProfileOrder, ignoreCase: true, out var order))
+                profileOrder = order;
+            if (!string.IsNullOrEmpty(saved.ModFilter) && Enum.TryParse<ModFilter>(saved.ModFilter, ignoreCase: true, out var savedFilter))
+            {
+                filter = savedFilter;
+                filterButton.Text = FilterLabel(filter) + "  ▾";
+            }
+            if (saved.DetailsExpanded is { } exp && detailsToggle.IsSelected != exp)
+                detailsToggle.IsSelected = exp;
+            savedSelectedModFolder = saved.SelectedModFolder;
+            savedSelectedTab = saved.SelectedTab;
+            pendingListScroll = saved.ListScroll;
+            pendingPresetsScroll = saved.PresetsScroll;
+            if (saved.WindowWidth is { } sw && saved.WindowHeight is { } sh)
+            {
+                windowHasCustomBounds = true;
+                desiredWindowSize = new Vector2(sw, sh);
+            }
+            if (saved.WindowX is { } sx && saved.WindowY is { } sy)
+            {
+                windowHasCustomBounds = true;
+                desiredWindowLocation = new Vector2(sx, sy);
+            }
+            lastSavedUiState = new(
+                SidebarOpen: sidebarOpen,
+                SidebarSplit: customSidebarSplit,
+                DetailsSplit: detailsSplit,
+                ProfileOrder: profileOrder.ToString(),
+                ModFilter: filter.ToString(),
+                WindowWidth: windowHasCustomBounds ? (desiredWindowSize?.X ?? saved.WindowWidth) : null,
+                WindowHeight: windowHasCustomBounds ? (desiredWindowSize?.Y ?? saved.WindowHeight) : null,
+                WindowX: windowHasCustomBounds ? (desiredWindowLocation?.X ?? saved.WindowX) : null,
+                WindowY: windowHasCustomBounds ? (desiredWindowLocation?.Y ?? saved.WindowY) : null,
+                SelectedModFolder: savedSelectedModFolder,
+                SelectedTab: savedSelectedTab,
+                DetailsExpanded: detailsToggle.IsSelected,
+                ListScroll: saved.ListScroll,
+                PresetsScroll: saved.PresetsScroll);
+            if (loading)
+            {
+                bool savedListFloat = Options.Read(root, Entry.Id).GetValueOrDefault(Deck.BarStyleKey) == "floating";
+                list.Rect = new Rect(2, 0, -4, savedListFloat ? 0 : -52);
+            }
+            resizeColumns();
+        }
+        finally
+        {
+            applyingSavedUiState = false;
+        }
+    }
+
+    private void ApplyWindowBounds(UiStateData saved)
+    {
+        var screen = RootWidget.ScreenRect;
+        var defaultSize = new Vector2(Math.Clamp(screen.Width - 28, 680, 1360), Math.Clamp(screen.Height - 32, 400, 850));
+        var minSize = new Vector2(Math.Min(800, defaultSize.X), Math.Min(480, defaultSize.Y));
+        window.ResizeController.MinSize = minSize;
+
+        Vector2 targetSize = defaultSize;
+        if (saved.WindowWidth is { } sw && saved.WindowHeight is { } sh && screen.Width > 0 && screen.Height > 0)
+        {
+            float maxW = Math.Max(minSize.X, screen.Width);
+            float maxH = Math.Max(minSize.Y, screen.Height);
+            targetSize = new Vector2(Math.Clamp(sw, minSize.X, maxW), Math.Clamp(sh, minSize.Y, maxH));
+            desiredWindowSize = new Vector2(sw, sh);
+            windowHasCustomBounds = true;
+        }
+        if (Math.Abs(window.Width - targetSize.X) > 0.5f || Math.Abs(window.Height - targetSize.Y) > 0.5f)
+            window.Size = targetSize;
+
+        Vector2 targetLoc = screen.Center - window.Size / 2f;
+        if (saved.WindowX is { } sx && saved.WindowY is { } sy && screen.Width > 0 && screen.Height > 0)
+        {
+            float maxX = Math.Max(screen.Left, screen.Right - window.Width);
+            float maxY = Math.Max(screen.Top, screen.Bottom - window.Height);
+            targetLoc = new Vector2(Math.Clamp(sx, screen.Left, maxX), Math.Clamp(sy, screen.Top, maxY));
+            desiredWindowLocation = new Vector2(sx, sy);
+            windowHasCustomBounds = true;
+        }
+        window.Location = targetLoc;
+    }
+
+    private void ClampWindowToScreen()
+    {
+        var screen = RootWidget.ScreenRect;
+        if (screen.Width <= 0f || screen.Height <= 0f) return;
+        var defaultSize = new Vector2(Math.Clamp(screen.Width - 28, 680, 1360), Math.Clamp(screen.Height - 32, 400, 850));
+        var minSize = new Vector2(Math.Min(800, defaultSize.X), Math.Min(480, defaultSize.Y));
+        window.ResizeController.MinSize = minSize;
+
+        float maxW = Math.Max(minSize.X, screen.Width);
+        float maxH = Math.Max(minSize.Y, screen.Height);
+        Vector2 sourceSize = windowHasCustomBounds && desiredWindowSize is { } ds ? ds : window.Size;
+        var clampedSize = new Vector2(Math.Clamp(sourceSize.X, minSize.X, maxW), Math.Clamp(sourceSize.Y, minSize.Y, maxH));
+        if (Math.Abs(window.Width - clampedSize.X) > 0.5f || Math.Abs(window.Height - clampedSize.Y) > 0.5f)
+            window.Size = clampedSize;
+
+        Vector2 sourceLoc = windowHasCustomBounds && desiredWindowLocation is { } dl ? dl : window.Location;
+        float maxX = Math.Max(screen.Left, screen.Right - window.Width);
+        float maxY = Math.Max(screen.Top, screen.Bottom - window.Height);
+        var clampedLoc = new Vector2(Math.Clamp(sourceLoc.X, screen.Left, maxX), Math.Clamp(sourceLoc.Y, screen.Top, maxY));
+        if (Math.Abs(window.Location.X - clampedLoc.X) > 0.5f || Math.Abs(window.Location.Y - clampedLoc.Y) > 0.5f)
+            window.Location = clampedLoc;
+    }
+
+    private static bool HasIntro(Mod m) => m.Info.Logo != null || !string.IsNullOrWhiteSpace(m.Description);
+
+    private Mod? RestoreSavedSelection()
+    {
+        if (string.IsNullOrEmpty(savedSelectedModFolder)) return null;
+        var match = deck.All.Find(m => string.Equals(m.Folder.ToString(), savedSelectedModFolder, StringComparison.OrdinalIgnoreCase));
+        if (match == null) return null;
+        if (match.Specs.Length > 0 && HasIntro(match))
+        {
+            if (savedSelectedTab == "intro") { match.IntroExpanded = true; match.ConfigExpanded = false; }
+            else if (savedSelectedTab == "config") { match.IntroExpanded = false; match.ConfigExpanded = true; }
+        }
+        return match;
+    }
+
+    private void TryApplyPendingPresetsScroll()
+    {
+        if (loading || pendingPresetsScroll is not { } pScroll) return;
+        var bar = presets.VerticalScrollBar;
+        if (pScroll <= 0.5f) { pendingPresetsScroll = null; return; }
+        if (bar.MaxValue <= 0f) { pendingPresetsScroll = null; return; }
+        applyingScrollOffset = true;
+        try { bar.Value = Math.Clamp(pScroll, bar.MinValue, bar.MaxValue); }
+        finally { applyingScrollOffset = false; }
+        pendingPresetsScroll = null;
+    }
+
+    private void TryApplyPendingListScroll()
+    {
+        if (loading || !listHydrationComplete || pendingListScroll is not { } lScroll) return;
+        var bar = list.VerticalScrollBar;
+        if (lScroll <= 0.5f) { pendingListScroll = null; return; }
+        if (bar.MaxValue <= 0f) { pendingListScroll = null; return; }
+        applyingScrollOffset = true;
+        try { bar.Value = Math.Clamp(lScroll, bar.MinValue, bar.MaxValue); }
+        finally { applyingScrollOffset = false; }
+        pendingListScroll = null;
+    }
+
+    private void ApplyPendingScrollOffsets(bool consume = true)
+    {
+        if (pendingPresetsScroll is { } pScroll && presets.VerticalScrollBar.MaxValue > 0f)
+        {
+            applyingScrollOffset = true;
+            try { presets.VerticalScrollBar.Value = Math.Clamp(pScroll, presets.VerticalScrollBar.MinValue, presets.VerticalScrollBar.MaxValue); }
+            finally { applyingScrollOffset = false; }
+            if (consume) pendingPresetsScroll = null;
+        }
+        if (pendingListScroll is { } lScroll && listHydrationComplete && list.VerticalScrollBar.MaxValue > 0f)
+        {
+            applyingScrollOffset = true;
+            try { list.VerticalScrollBar.Value = Math.Clamp(lScroll, list.VerticalScrollBar.MinValue, list.VerticalScrollBar.MaxValue); }
+            finally { applyingScrollOffset = false; }
+            if (consume) pendingListScroll = null;
+        }
+    }
+
+    internal UiStateData CaptureUiState()
+    {
+        string? tab = selected is { } m && m.Specs.Length > 0 && HasIntro(m)
+            ? (m.ConfigExpanded ? "config" : "intro")
+            : null;
+        float? winW = windowHasCustomBounds ? (desiredWindowSize?.X ?? window.Width) : null;
+        float? winH = windowHasCustomBounds ? (desiredWindowSize?.Y ?? window.Height) : null;
+        float? winX = windowHasCustomBounds ? (desiredWindowLocation?.X ?? window.Location.X) : null;
+        float? winY = windowHasCustomBounds ? (desiredWindowLocation?.Y ?? window.Location.Y) : null;
+        return new(
+            SidebarOpen: sidebarOpen,
+            SidebarSplit: customSidebarSplit,
+            DetailsSplit: detailsSplit,
+            ProfileOrder: profileOrder.ToString(),
+            ModFilter: filter.ToString(),
+            WindowWidth: winW,
+            WindowHeight: winH,
+            WindowX: winX,
+            WindowY: winY,
+            SelectedModFolder: selected?.Folder.ToString(),
+            SelectedTab: tab,
+            DetailsExpanded: detailsToggle.IsSelected,
+            ListScroll: list.VerticalScrollBar.Value,
+            PresetsScroll: presets.VerticalScrollBar.Value);
+    }
+
+    internal void SaveUiStateNow(bool flushToDisk = false)
+    {
+        if (loading || !uiStateApplied || applyingSavedUiState) return;
+        var current = CaptureUiState();
+        bool layoutChanged = !UiStateData.LayoutEquivalent(current, lastSavedUiState);
+        bool anyChanged = layoutChanged || !UiStateData.Equivalent(current, lastSavedUiState);
+        if (!anyChanged)
+        {
+            if (flushToDisk && Directory.Exists(deck.Root)) UiState.FlushPending(deck.Root);
+            return;
+        }
+        // Avoid creating a non-existent ModDeck directory when only transient selection/scroll changed (e.g. isolated tests).
+        if (!layoutChanged && !Directory.Exists(deck.Root)) return;
+        lastSavedUiState = current;
+        if (flushToDisk) UiState.FlushPending(deck.Root, current);
+        else UiState.SaveDebounced(deck.Root, current);
     }
 
     private void QueueListSearch()
     {
+        pendingListScroll = null;
         listSearchTimestamp = Stopwatch.GetTimestamp();
         listSearchPending = true;
         markButton.SelfInputActive = unmarkButton.SelfInputActive = false;
@@ -374,6 +874,7 @@ internal sealed partial class DeckDialog : DialogBase
 
     private void QueueProfileSearch()
     {
+        pendingPresetsScroll = null;
         profileSearchTimestamp = Stopwatch.GetTimestamp();
         profileSearchPending = true;
         if (deck.Profiles.Count < 50 || string.IsNullOrEmpty(profileSearch.Text)) Guard(() => DrawProfiles(true));
@@ -389,9 +890,9 @@ internal sealed partial class DeckDialog : DialogBase
 
     private void SetPanesEnabled(bool enabled)
     {
-        presets.SelfInputActive = profileHeader.SelfInputActive = enabled && sidebarOpen && sidebarProgress > 0.5f;
-        list.SelfInputActive = details.SelfInputActive = listActionDock.SelfInputActive = statusDock.SelfInputActive =
-            detailsTabDock.SelfInputActive = detailsDefaultsDock.SelfInputActive =
+        presets.SelfInputActive = profileHeader.SelfInputActive = enabled && sidebarOpen && !sidebarAutoCollapsed && sidebarProgress > 0.5f;
+        list.SelfInputActive = details.SelfInputActive = listActionDock.SelfInputActive =
+            detailsTabDock.SelfInputActive =
             detailsSplitter.SelfInputActive = sidebarSplitter.SelfInputActive =
             sidebarButton.SelfInputActive = saveButton.SelfInputActive = importButton.SelfInputActive = enabled;
     }
@@ -402,16 +903,65 @@ internal sealed partial class DeckDialog : DialogBase
     {
         if (docksStyled) return;
         docksStyled = true;
-        StyleFrostedDock(listActionDock);
-        toolbar.ApplyTactileButton(resetButton);
-        toolbar.ApplyTactileButton(trustButton);
-        StyleFrostedDock(statusDock);
-        StyleFrostedStatusButton(status);
-        StyleFrostedDock(detailsTabDock);
-        StylePlainFrostedDock(detailsDefaultsDock);
+        listDockBlur = AddFastBlur(listActionDock, passes: 1, isAnimating: IsUiAnimating);
+        detailsTabDockBlur = AddFastBlur(detailsTabDock, passes: 1, isAnimating: IsUiAnimating);
         listActionDock.SelfActive = true;
-        statusDock.SelfActive = true;
-        LayoutListDocks(force: true);
+        ApplyBarStyle();
+    }
+
+    private void ApplyBarStyle(bool redrawDetails = false)
+    {
+        if (!docksStyled) return;
+        bool listFloating = deck.ListBarFloating;
+        bool detailsFloating = deck.DetailsBarFloating;
+
+        if (appliedListFloating != listFloating)
+        {
+            appliedListFloating = listFloating;
+            if (listFloating)
+            {
+                toolbar.ApplyFrostedDockSurface(listActionDock.NineSlice);
+                if (listDockBlur != null) listDockBlur.SelfActive = true;
+                listActionDock.Children.BorderPadding = new Borders(5f);
+                StyleFrostedStatusButton(status);
+                toolbar.ApplyTactileButton(resetButton, fontSize: 15);
+                toolbar.ApplyTactileButton(trustButton, fontSize: 15);
+                list.Rect = new Rect(2, 0, -4, 0);
+                list.Children.BorderPadding = new Borders(7, 7, 7, 64);
+            }
+            else
+            {
+                listActionDock.NineSlice.Flags = NineSliceFlags.None;
+                if (listDockBlur != null) listDockBlur.SelfActive = false;
+                listActionDock.Children.BorderPadding = new Borders(0, 4, 0, 2);
+                StyleDockedStatusButton(status);
+                StyleDockedActionButton(resetButton);
+                StyleDockedActionButton(trustButton);
+                list.Rect = new Rect(2, 0, -4, -52);
+                list.Children.BorderPadding = new Borders(7);
+            }
+            LayoutListDocks(force: true);
+        }
+
+        if (appliedDetailsFloating != detailsFloating)
+        {
+            appliedDetailsFloating = detailsFloating;
+            lastDetailsRightInset = -1f;
+            if (detailsFloating)
+            {
+                toolbar.ApplyFrostedDockSurface(detailsTabDock.NineSlice);
+                if (detailsTabDockBlur != null) detailsTabDockBlur.SelfActive = true;
+                detailsTabDock.Children.BorderPadding = new Borders(5f);
+            }
+            else
+            {
+                PaintBox(detailsTabDock.NineSlice, TroughFill, TroughBorder);
+                if (detailsTabDockBlur != null) detailsTabDockBlur.SelfActive = false;
+                detailsTabDock.Children.BorderPadding = new Borders(3f);
+            }
+            if (redrawDetails && selected != null) DrawDetails(false);
+            else LayoutDetailsDocks(force: true);
+        }
     }
 
     private void ShowLoadStatus(string message, bool spinning = false)
@@ -463,18 +1013,35 @@ internal sealed partial class DeckDialog : DialogBase
         }
     }
 
+    private void DisposeUnusedStandby()
+    {
+        if (subscribedWorkshopEvent)
+        {
+            CatalogCache.WorkshopModInstalled -= OnBackgroundWorkshopModInstalled;
+            subscribedWorkshopEvent = false;
+        }
+        pictures.Dispose();
+        toolbar.Dispose();
+        lifetime.Dispose();
+    }
+
     internal static DeckDialog TakeStandbyOrCreate(out bool fromStandby)
     {
-        if (standbyShell is { } cached && ReferenceEquals(cached.Graphics, App.Graphics) && !App.Director.ContainsState(cached.Shell))
+        if (standbyShell is { } cached)
         {
             standbyShell = null;
-            fromStandby = true;
-            GameLanguage.Sync();
-            cached.Shell.RefreshLanguage();
-            cached.Shell.spinnerStartTick = Stopwatch.GetTimestamp();
-            return cached.Shell;
+            if (ReferenceEquals(cached.Graphics, App.Graphics) && !App.Director.ContainsState(cached.Shell))
+            {
+                fromStandby = true;
+                GameLanguage.Sync();
+                cached.Shell.ResetUiStateForReopen();
+                cached.Shell.RefreshLanguage();
+                cached.Shell.spinnerStartTick = Stopwatch.GetTimestamp();
+                return cached.Shell;
+            }
+            if (!App.Director.ContainsState(cached.Shell))
+                cached.Shell.DisposeUnusedStandby();
         }
-        standbyShell = null;
         fromStandby = false;
         return new DeckDialog();
     }
@@ -488,7 +1055,12 @@ internal sealed partial class DeckDialog : DialogBase
             await App.Director.UntilNewFrame(2);
             if (version != standbyWarmupVersion || App.Graphics == null || App.Director == null) return;
             if (App.Director.PeekState() is DeckDialog) return;
-            if (standbyShell is { } existing && ReferenceEquals(existing.Graphics, App.Graphics)) return;
+            if (standbyShell is { } existing)
+            {
+                if (ReferenceEquals(existing.Graphics, App.Graphics)) return;
+                standbyShell = null;
+                if (!App.Director.ContainsState(existing.Shell)) existing.Shell.DisposeUnusedStandby();
+            }
             standbyShell = (App.Graphics, new DeckDialog());
         }
         catch (Exception e) { Logger.Log("[ModDeck] standby prewarm skipped: " + e.Message); }
@@ -511,7 +1083,12 @@ internal sealed partial class DeckDialog : DialogBase
                 await App.Director.UntilNewFrame(2);
                 if (expectedVersion != standbyWarmupVersion || App.Graphics == null || App.Director == null) return;
                 if (App.Director.PeekState() is DeckDialog) return;
-                if (standbyShell is { } existing && ReferenceEquals(existing.Graphics, App.Graphics)) return;
+                if (standbyShell is { } existing)
+                {
+                    if (ReferenceEquals(existing.Graphics, App.Graphics)) return;
+                    standbyShell = null;
+                    if (!App.Director.ContainsState(existing.Shell)) existing.Shell.DisposeUnusedStandby();
+                }
                 standbyShell = (App.Graphics, new DeckDialog());
             }
             catch { /* Best-effort idle warmup. */ }
@@ -541,21 +1118,29 @@ internal sealed partial class DeckDialog : DialogBase
             modRows.Clear();
             deck = model;
             Connect();
-            selected = deck.All.Find(m => m.Folder.Equals(previous)) ?? InitialSelection();
+            ApplySavedUiState(deck.Root, applyWindowBounds: false);
+            selected = previous != null
+                ? deck.All.Find(m => m.Folder.Equals(previous)) ?? InitialSelection()
+                : RestoreSavedSelection() ?? InitialSelection();
             beforeRefresh?.Invoke(deck);
             EnsureDocksStyled();
+            ApplyBarStyle();
             if (!progressive)
             {
+                listHydrationComplete = true;
                 Refresh(true);
                 loading = false;
+                ApplyPendingScrollOffsets();
                 return;
             }
 
             // Hydrate presets + first screenful of mod rows right away, then yield 1 frame
             // before building details and any remaining offscreen rows so UI stays fluid.
             const int InitialBatch = 28;
+            listHydrationComplete = false;
             DrawProfiles();
             DrawList(resetScroll: true, maxNewRows: InitialBatch);
+            listHydrationComplete = deck.All.Count <= modRows.Count;
             UpdateStatus();
             await App.Director.UntilNewFrame(1).WaitAsync(token);
             if (token.IsCancellationRequested || !App.Director.ContainsState(this) || hydrateVersion != myHydrate) return;
@@ -563,7 +1148,8 @@ internal sealed partial class DeckDialog : DialogBase
             DrawDetails(true);
             loading = false;
             SetPanesEnabled(true);
-            if (deck.All.Count > modRows.Count)
+            ApplyPendingScrollOffsets(consume: listHydrationComplete);
+            if (!listHydrationComplete)
                 _ = HydrateRemainingRowsAsync(model, myHydrate, token);
         }
         catch (Exception) when (token.IsCancellationRequested) { }
@@ -586,20 +1172,30 @@ internal sealed partial class DeckDialog : DialogBase
             while (!token.IsCancellationRequested && App.Director.ContainsState(this) &&
                    hydrateVersion == version && ReferenceEquals(deck, expectedDeck))
             {
-                if (modRows.Count >= expectedDeck.All.Count) return;
+                if (modRows.Count >= expectedDeck.All.Count)
+                {
+                    listHydrationComplete = true;
+                    TryApplyPendingListScroll();
+                    return;
+                }
                 await App.Director.UntilNewFrame(1).WaitAsync(token);
                 if (token.IsCancellationRequested || !App.Director.ContainsState(this) ||
                     hydrateVersion != version || !ReferenceEquals(deck, expectedDeck)) return;
                 if (busy || listSearchPending) continue;
                 int before = modRows.Count;
                 DrawList(resetScroll: false, maxNewRows: Batch);
-                if (modRows.Count == before) return;
+                if (modRows.Count >= expectedDeck.All.Count || modRows.Count == before)
+                {
+                    listHydrationComplete = true;
+                    TryApplyPendingListScroll();
+                    return;
+                }
             }
         }
         catch (OperationCanceledException) { }
     }
 
-    internal async Task LoadInitial(Stopwatch? clickTimer = null, bool fromStandby = false)
+    internal async Task LoadInitial(Stopwatch? clickTimer = null, bool fromStandby = false, bool suppressOnboarding = false)
     {
         double clickMs = clickTimer?.Elapsed.TotalMilliseconds ?? 0;
         long animStart = Stopwatch.GetTimestamp();
@@ -642,41 +1238,61 @@ internal sealed partial class DeckDialog : DialogBase
             if (App.Director.ContainsState(this)) ShowLoadStatus(L10n.T("ui.dialog.loadFailed"), spinning: false);
             return;
         }
-        if (!loading && App.Director.PeekState() == this)
+        if (!loading && !suppressOnboarding && App.Director.PeekState() == this)
         {
             await ShowFirstOpenHint();
-            if (App.Director.ContainsState(this)) MaybeShowSidebarHint();
         }
     }
 
     protected override void Pushed()
     {
         base.Pushed();
-        var screen = RootWidget.ScreenRect;
-        var target = new Vector2(Math.Clamp(screen.Width - 28, 680, 1360), Math.Clamp(screen.Height - 32, 400, 850));
-        if (Math.Abs(window.Width - target.X) > 0.5f || Math.Abs(window.Height - target.Y) > 0.5f)
-            window.Size = target;
-        window.ResizeController.MinSize = new Vector2(Math.Min(800, window.Width), Math.Min(480, window.Height));
-        window.Location = screen.Center - window.Size / 2f;
+        if (!subscribedWorkshopEvent)
+        {
+            CatalogCache.WorkshopModInstalled += OnBackgroundWorkshopModInstalled;
+            subscribedWorkshopEvent = true;
+        }
+        ApplySavedUiState(deck.Root, applyWindowBounds: true);
     }
 
     protected override void Popped()
     {
+        if (subscribedWorkshopEvent)
+        {
+            CatalogCache.WorkshopModInstalled -= OnBackgroundWorkshopModInstalled;
+            subscribedWorkshopEvent = false;
+        }
+        SaveUiStateNow(flushToDisk: true);
         spinnerActive = false;
         loadSpinner = null;
         activeMenu?.FocusController.RelinquishFocus();
+        focusedSearchField?.FocusController.RelinquishFocus();
+        focusedSearchField = null;
         ResetInlineFocus();
         ClearSliderFocus();
         lifetime.Cancel();
         lifetime.Dispose();
+        if (!RootWidget.IsRenderingActive)
+        {
+            pictures.Dispose();
+            toolbar.Dispose();
+        }
         base.Popped();
         ScheduleStandbyWarmupAfterClose();
     }
 
-    internal async Task ShowFirstOpenHint()
+    internal Task ShowFirstOpenHint()
     {
-        try { await Welcome.ShowOnce(deck.Root, message => OneButtonDialog.Show(StringTools.EscapeForXml(message), StringTools.EscapeForXml(L10n.T("ui.dialog.gotIt")))); }
-        catch (Exception e) { Logger.Log("[ModDeck] " + L10n.T("log.dialog.firstOpenFailed", e.Message)); }
+        if (!Welcome.ShouldShow(deck.Root)) return Task.CompletedTask;
+        ShowBanner(
+            FirstOpen.BannerMessage,
+            BannerTone.Info,
+            actionText: FirstOpen.ReturnItem,
+            onAction: () => { Welcome.MarkSeen(deck.Root); return Finish(true); },
+            autoDismissSeconds: null,
+            onDismiss: () => Welcome.MarkSeen(deck.Root),
+            key: "first-open");
+        return Task.CompletedTask;
     }
 
     private void Connect()
@@ -786,7 +1402,7 @@ internal sealed partial class DeckDialog : DialogBase
         return width;
     }
 
-    private void LayoutHeader()
+    private void LayoutHeader(float? listWidth = null)
     {
         float profileWidth = Math.Clamp(MathF.Ceiling(EstimateTextWidth(profileTitle.Text, 18)) + 8, 42, 112);
         profileTitle.X = 6;
@@ -797,100 +1413,32 @@ internal sealed partial class DeckDialog : DialogBase
         importButton.Rect = new Rect(44, -19, 38, 38);
         listCaption.X = 90;
         listCaption.Width = captionWidth;
-        listTitle.Left = listCaption.X + captionWidth + 8;
-    }
-
-    private string SidebarHintFile => Path.Combine(Path.GetFullPath(deck.Root), "sidebar-hint-v1.seen");
-
-    private void EnsureSidebarHintStyled()
-    {
-        if (sidebarHintStyled) return;
-        sidebarHintStyled = true;
-        toolbar.ApplySquircleCalloutSurface(sidebarHintDock.NineSlice);
-        toolbar.ApplySquircleCalloutButton(sidebarHintBtn);
-        AddFastBlur(sidebarHintDock, passes: 2);
-    }
-
-    private void MaybeShowSidebarHint()
-    {
-        if (loading || !sidebarOpen) return;
-        string file = SidebarHintFile;
-        if (SidebarHintSeen.Contains(file))
-        {
-            sidebarHintDock.SelfActive = false;
-            sidebarHintPulsing = false;
-            return;
-        }
-        if (File.Exists(file))
-        {
-            SidebarHintSeen.Add(file);
-            sidebarHintDock.SelfActive = false;
-            sidebarHintPulsing = false;
-            return;
-        }
-        EnsureSidebarHintStyled();
-        sidebarHintBtn.Text = "▲  " + L10n.T("ui.dialog.sidebarHint");
-        sidebarHintDock.SelfActive = true;
-        sidebarHintStartTick = Stopwatch.GetTimestamp();
-        sidebarHintPulsing = Cosmoteer.Settings.UIAnimations;
-        LayoutSidebarHint();
-    }
-
-    private void AcknowledgeSidebarHint()
-    {
-        if (!sidebarHintDock.SelfActive) return;
-        sidebarHintDock.SelfActive = false;
-        sidebarHintPulsing = false;
-        sidebarHintDock.RenderSettings.LocationOffset = Vector2.Zero;
-        string file = SidebarHintFile;
-        if (SidebarHintSeen.Contains(file)) return;
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            using var _ = new FileStream(file, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
-            SidebarHintSeen.Add(file);
-        }
-        catch (Exception e) { Logger.Log("[ModDeck] " + e.Message); }
-    }
-
-    private void LayoutSidebarHint()
-    {
-        if (!sidebarHintDock.SelfActive) return;
-        float curSplit = lastListSplit >= 0f ? lastListSplit : 0f;
-        float w = Math.Clamp(MathF.Ceiling(EstimateTextWidth(sidebarHintBtn.Text, 14) * 1.08f) + 38f, 168f, 340f);
-        sidebarHintDock.AnchorRect = new Rect(curSplit, 0, 0, 0);
-        sidebarHintDock.Rect = new Rect(4, 6, w, 38);
-    }
-
-    private void TickSidebarHint()
-    {
-        if (!sidebarHintDock.SelfActive || !Cosmoteer.Settings.UIAnimations)
-        {
-            sidebarHintPulsing = false;
-            sidebarHintDock.RenderSettings.LocationOffset = Vector2.Zero;
-            return;
-        }
-        double sec = Stopwatch.GetElapsedTime(sidebarHintStartTick).TotalSeconds;
-        if (sec >= SidebarHintPulseSeconds)
-        {
-            sidebarHintPulsing = false;
-            sidebarHintDock.RenderSettings.LocationOffset = Vector2.Zero;
-            return;
-        }
-        float damp = (float)(1.0 - sec / SidebarHintPulseSeconds);
-        sidebarHintDock.RenderSettings.LocationOffset = new Vector2(0f, MathF.Sin((float)sec * 5.2f) * 2.5f * damp);
+        float lw = listWidth ?? listHeader.ScreenRect.Width;
+        bool hideCaption = lw > 1f && lw < 250f;
+        listCaption.SelfActive = !hideCaption;
+        listTitle.Left = hideCaption ? 90f : listCaption.X + captionWidth + 8;
     }
 
     private void ToggleSidebar()
     {
-        AcknowledgeSidebarHint();
-        sidebarOpen = !sidebarOpen;
+        if (sidebarAutoCollapsed)
+        {
+            sidebarAutoCollapsed = false;
+            sidebarUserOverrodeNarrow = true;
+            sidebarOpen = true;
+        }
+        else
+        {
+            sidebarOpen = !sidebarOpen;
+            if (!sidebarOpen) sidebarUserOverrodeNarrow = false;
+        }
         Hint(sidebarButton, L10n.T(sidebarOpen ? "ui.dialog.sidebarCloseHint" : "ui.dialog.sidebarOpenHint"));
         sidebarAnimFrom = sidebarProgress;
         sidebarAnimTo = sidebarOpen ? 1f : 0f;
         sidebarAnimStartTick = Stopwatch.GetTimestamp();
         sidebarAnimActive = true;
         TickSidebar();
+        SaveUiStateNow();
     }
 
     private void TickSidebar()
@@ -912,9 +1460,11 @@ internal sealed partial class DeckDialog : DialogBase
     private void LayoutListDocks(float? curSplitOverride = null, float? endSplitOverride = null, bool force = false)
     {
         float curSplit = curSplitOverride ?? (lastListSplit >= 0f ? lastListSplit : 0f);
-        float endSplit = endSplitOverride ?? detailsSplit;
-        float sb = list.VerticalScrollBar.IsActive ? list.VerticalScrollBar.Width + 2f : 0f;
-        float rightInset = 10f + sb;
+        float endSplit = endSplitOverride ?? effectiveDetailsSplit;
+        bool listFloating = deck.ListBarFloating;
+        float sb = listFloating && list.VerticalScrollBar.IsActive ? list.VerticalScrollBar.Width + 2f : 0f;
+        float leftInset = listFloating ? 10f : 2f;
+        float rightInset = listFloating ? 10f + sb : 2f;
         float winW = Math.Max(400f, window.ScreenRect.Width - 24f);
         if (!force && Math.Abs(rightInset - lastListRightInset) < 0.5f &&
             Math.Abs(curSplit - lastListSplit) < 0.0005f &&
@@ -925,39 +1475,58 @@ internal sealed partial class DeckDialog : DialogBase
         lastListEnd = endSplit;
         lastListWinW = winW;
 
-        const float leftInset = 10f;
-        const float bottomGap = 10f;
-        const float actionHeight = 46f;
-        const float statusHeight = 34f;
-        const float stackGap = 6f;
-
         float listSpan = Math.Max(0.12f, endSplit - curSplit);
         listActionDock.AnchorRect = new Rect(curSplit, 1f, listSpan, 0f);
-        listActionDock.Rect = new Rect(leftInset, -(bottomGap + actionHeight), -(leftInset + rightInset), actionHeight);
-
-        string statusText = status.Text;
-        if (!ReferenceEquals(lastStatusTextMeasured, statusText))
+        if (listFloating)
         {
-            lastStatusTextMeasured = statusText;
-            cachedStatusDesiredW = MathF.Ceiling(EstimateTextWidth(statusText, 14) * 1.08f) + 52f;
+            const float bottomGap = 10f;
+            const float actionHeight = 46f;
+            listActionDock.Rect = new Rect(leftInset, -(bottomGap + actionHeight), -(leftInset + rightInset), actionHeight);
         }
-        float maxStatusW = Math.Max(140f, winW * listSpan - leftInset - rightInset);
-        float statusW = Math.Clamp(cachedStatusDesiredW, Math.Min(170f, maxStatusW), maxStatusW);
-        statusDock.AnchorRect = new Rect(curSplit, 1f, 0f, 0f);
-        statusDock.Rect = new Rect(leftInset, -(bottomGap + actionHeight + stackGap + statusHeight), statusW, statusHeight);
+        else
+        {
+            listActionDock.Rect = new Rect(leftInset, -52f, -(leftInset + rightInset), 50f);
+        }
+
+        // Single-row layout: [status (flex left)]  [Revert (compact)] [Trust all (compact)]
+        float innerPad = listFloating ? 10f : 0f;
+        float avail = Math.Max(180f, winW * listSpan - leftInset - rightInset - innerPad);
+        const float gap1 = 6f;
+        const float gap2 = 4f;
+        float resetDesired = Math.Clamp(MathF.Ceiling(EstimateTextWidth(resetButton.Text, 15) * 1.08f) + 28f, 72f, 124f);
+        float trustDesired = Math.Clamp(MathF.Ceiling(EstimateTextWidth(trustButton.Text, 15) * 1.08f) + 28f, 96f, 148f);
+        float maxButtonsW = Math.Max(104f, avail * 0.54f - gap1 - gap2);
+        float resetW = resetDesired, trustW = trustDesired;
+        if (resetW + trustW > maxButtonsW)
+        {
+            float ratio = maxButtonsW / (resetW + trustW);
+            resetW = MathF.Floor(resetW * ratio);
+            trustW = MathF.Floor(trustW * ratio);
+        }
+
+        float edge = listFloating ? 2f : 0f;
+        float padV = listFloating ? 2f : 0f;
+        trustButton.AnchorRect = new Rect(1f, 0f, 0f, 1f);
+        trustButton.Rect = new Rect(-(edge + trustW), padV, trustW, -padV * 2f);
+        resetButton.AnchorRect = new Rect(1f, 0f, 0f, 1f);
+        resetButton.Rect = new Rect(-(edge + trustW + gap2 + resetW), padV, resetW, -padV * 2f);
+        status.AnchorRect = new Rect(0f, 0f, 1f, 1f);
+        status.Rect = new Rect(edge, padV, -(edge * 2f + trustW + gap2 + resetW + gap1), -padV * 2f);
     }
 
     internal void SetDetailsSplit(float split)
     {
-        if (Math.Abs(split - detailsSplit) < 0.0002f) return;
-        detailsSplit = split;
+        float clamped = Math.Clamp(split, 0.35f, 0.85f);
+        if (Math.Abs(clamped - detailsSplit) < 0.0002f) return;
+        detailsSplit = clamped;
         resizeColumns();
     }
 
     internal void SetSidebarSplit(float split)
     {
-        if (customSidebarSplit is { } prev && Math.Abs(split - prev) < 0.0002f) return;
-        customSidebarSplit = split;
+        float clamped = Math.Clamp(split, 0.12f, 0.45f);
+        if (customSidebarSplit is { } prev && Math.Abs(clamped - prev) < 0.0002f) return;
+        customSidebarSplit = clamped;
         resizeColumns();
     }
 
@@ -978,12 +1547,13 @@ internal sealed partial class DeckDialog : DialogBase
                 {
                     lastDetailsSplitClickTick = 0;
                     SetDetailsSplit(0.61f);
+                    SaveUiStateNow();
                     return;
                 }
                 lastDetailsSplitClickTick = now;
                 draggingSplitter = 1;
                 dragStartMouseX = lastDragMouseX = UIMouseLocation.X;
-                dragStartSplit = detailsSplit;
+                dragStartSplit = effectiveDetailsSplit;
             }
             else if (sidebarSplitter.IsActive && sidebarSplitter.IsInputActive && sidebarSplitter.IsMouseOver)
             {
@@ -992,6 +1562,7 @@ internal sealed partial class DeckDialog : DialogBase
                     lastSidebarSplitClickTick = 0;
                     customSidebarSplit = null;
                     resizeColumns();
+                    SaveUiStateNow();
                     return;
                 }
                 lastSidebarSplitClickTick = now;
@@ -1006,6 +1577,7 @@ internal sealed partial class DeckDialog : DialogBase
         {
             draggingSplitter = 0;
             lastDragMouseX = float.NaN;
+            SaveUiStateNow();
             return;
         }
         float mouseX = UIMouseLocation.X;
@@ -1018,7 +1590,7 @@ internal sealed partial class DeckDialog : DialogBase
     }
 
     // The tag shares the same clickable surface and hover state as the title.
-    private static WidgetTextRenderer AttachTag(Button button, string text, int tone, float left, float right)
+    private static WidgetTextRenderer AttachTag(Button button, string text, int tone, float left, float right, bool hasDot = false)
     {
         var tag = new WidgetTextRenderer(button);
         tag.CopySettingsFrom(button.StateNormalTextRenderer);
@@ -1026,13 +1598,16 @@ internal sealed partial class DeckDialog : DialogBase
         tag.VAlignment = VAlignment.Center;
         tag.FontSize = 14;
         button.Components.Add(tag);
-        UpdateTag(button, tag, text, tone, left, right);
+        UpdateTag(button, tag, text, tone, left, right, hasDot);
         return tag;
     }
 
-    private static void UpdateTag(Button button, WidgetTextRenderer tag, string text, int tone, float left, float right)
+    private static void UpdateTag(Button button, WidgetTextRenderer tag, string text, int tone, float left, float right, bool hasDot = false)
     {
-        float rightPad = right + (text.Length == 0 ? 0f : MathF.Ceiling(EstimateTextWidth(text, 14)) + 12f);
+        float extraRight = text.Length != 0
+            ? MathF.Ceiling(EstimateTextWidth(text, 14)) + 12f
+            : hasDot ? 12f : 0f;
+        float rightPad = right + extraRight;
         var pad = new Borders(left, 0, rightPad, 0);
         button.StateNormalTextRenderer.Padding = pad;
         button.StateHighlightedTextRenderer.Padding = pad;
@@ -1042,8 +1617,13 @@ internal sealed partial class DeckDialog : DialogBase
         if (text.Length == 0) return;
         tag.Padding = new Borders(6, 0, right, 0);
         tag.Text = text;
-        tag.Color = tone != 0 ? (tone > 0 ? WidgetRules.Instance.GoodTextColor : WidgetRules.Instance.BadTextColor)
-            : button.StateNormalTextRenderer.Color;
+        tag.Color = tone switch
+        {
+            < 0 => WidgetRules.Instance.BadTextColor,
+            1 => WidgetRules.Instance.GoodTextColor,
+            2 => AmberText,
+            _ => button.StateNormalTextRenderer.Color
+        };
     }
 
     private enum Style { Normal, Flat, Good, Okay, Bad }
@@ -1134,7 +1714,8 @@ internal sealed partial class DeckDialog : DialogBase
         catch (Exception e)
         {
             Logger.Log("[ModDeck] " + e);
-            await ShowGuardErrorAsync(e.Message);
+            if (!lifetime.IsCancellationRequested && App.Director.ContainsState(this))
+                await ShowGuardErrorAsync(e.Message);
         }
         finally
         {

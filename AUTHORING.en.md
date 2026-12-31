@@ -13,8 +13,9 @@ The root of `moddeck.json` is a JSON object. Every top-level field is optional�
 | `icon` | string | Mod-relative path to the list icon (PNG, ≤ 1 MiB, ≤ 512×512). |
 | `name` | string or language map | Overrides the displayed mod name in ModDeck without altering stock `mod.rules` or player nicknames; all translations are indexed for search. |
 | `description` | string or language map | Overrides the overview text in ModDeck; supports stock XML formatting fragments (automatically falls back to plain text if invalid). |
-| `minModDeckVersion` | string | Minimum required ModDeck version (`Major.Minor` or `Major.Minor.Patch`, e.g. `"1.2.0"`). |
+| `minModDeckVersion` | string | Minimum required ModDeck version (`Major.Minor` or `Major.Minor.Patch`, e.g. `"1.3.0"`). |
 | `restartRequired` | boolean | Default restart policy for all options (defaults to `true`); overridable per option (options with declarative rules always require a restart). |
+| `sync` | boolean | (1.3.0+) Default multiplayer sync policy for all options; applies only when the mod has `ModifiesGameplay = true` (client-only mods with `ModifiesGameplay = false` never participate in multiplayer option sync, even with declarative rules). Defaults to `true` for gameplay mods and is overridable per option (declarative-rule options in gameplay mods always sync; self-negotiating gameplay mods such as Graphene/StarFlow should set `false`). |
 | `options` | array | Declared configurable options; omitting it or passing `[]` means no options. |
 
 ## Providing Only a List Icon
@@ -131,9 +132,9 @@ Supported on all four option kinds (`bool`, `choice`, `number`, `text`). `ruleOv
 | Field | Required | Description |
 | --- | --- | --- |
 | `in` | Yes | Target rules path expression, identical to stock `OverrideIn` (e.g. `"<ships/terran/terran.rules>/Terran/LinearDrag"`). Must not contain line breaks or control characters. |
-| `key` | Yes | Target field identifier inside `in` (e.g. `"Coefficient"`, `"MaxAbsLinearVelocity"`). Letters, digits, `_`, `-`, and `.` only. |
-| `map` | No | Exact mapping from canonical option values to ObjectText scalar literals (e.g. `{ "0": "Infinity" }`). When matched, the mapped literal is emitted directly and bypasses `prefix`/`suffix`/`quote`. Mapped literals cannot contain `{}`, `[]`, `;`, `//`, `/*`, or control characters. |
-| `prefix` / `suffix` | No | Strings prepended/appended to the raw option value (e.g. `"suffix": "%"` emits `40%` for numeric value `40`). When `quote` is `false`, `{}`, `[]`, `;`, `"`, `//`, `/*`, and control characters are rejected. |
+| `key` | Yes | Target field identifier inside `in` (e.g. `"Coefficient"`, `"MaxAbsLinearVelocity"`). ASCII letters, digits, `_`, and `.` only, containing at least one ASCII letter or `_` (hyphens `-` are not permitted, matching stock `OTTokenizer` identifier rules). |
+| `map` | No | Exact mapping from canonical option values to ObjectText scalar literals (e.g. `{ "0": "Infinity" }`). When matched, the mapped literal is emitted directly and bypasses `prefix`/`suffix`/`quote`. Mapped literals cannot contain `{}`, `[]`, `;`, `&`, `?`, `:`, `,`, `=`, `//`, `/*`, or control characters. |
+| `prefix` / `suffix` | No | Strings prepended/appended to the raw option value (e.g. `"suffix": "%"` emits `40%` for numeric value `40`). When `quote` is `false`, `{}`, `[]`, `;`, `"`, `&`, `?`, `:`, `,`, `=`, `//`, `/*`, and control characters are rejected. |
 | `quote` | No | Boolean; when `true`, emits an escaped double-quoted ObjectText string. Defaults to `true` for `text` options and `false` otherwise. |
 | `when` | No | Condition object `{ "<otherOptionKey>": "<value>" \| ["<v1>", "<v2>"] }`. Runs this override only when all referenced options match. All keys and values are validated against the mod's declared options. |
 | `createIfNotExisting` / `ignoreIfNotExisting` | No | Forwarded to stock `Overrides` as `CreateIfNotExisting` / `IgnoreIfNotExisting`. |
@@ -194,10 +195,15 @@ The following optional manifest fields work for both pure `.rules` mods and C# m
 
 - **Top-level `minModDeckVersion`** (string, e.g. `"1.2.0"`): Declares the minimum ModDeck version (`Major.Minor` or `Major.Minor.Patch`). If the player's installed ModDeck is older, ModDeck highlights a warning banner in the details pane, config section, Issues filter, and diagnostics check without hiding the mod's description or options.
 - **Option-level `when` and `whenMode`**:
-  - `when`: `{ "<otherOptionKey>": <value> | [<v1>, <v2>] }` (cannot reference itself; values may be JSON strings, booleans, or numbers and are validated against the referenced option; **transitive chains** such as A → B → C update live together). When unmet, declarative rules skip both `rules` and `ruleOverride` for that option, and the UI updates **live** as toggles, segmented buttons, or sliders change.
+  - `when`: `{ "<otherOptionKey>": <value> | [<v1>, <v2>] }` (cannot reference itself; values may be JSON strings, booleans, or numbers and are validated against the referenced option; **transitive chains** such as A → B → C evaluate recursively). When transitively unmet, the option is skipped by both declarative rule execution and multiplayer option sync (snapshot digests and diffs), and the UI updates **live** as toggles, segmented buttons, or sliders change.
   - `whenMode`: `"disable"` (default—keeps the row visible, dims/locks controls, and displays a localized amber `Requires: …` callout) or `"hide"` (hides the option row completely; if every option inside a `group` card is hidden, the entire card collapses automatically).
   - If an option omits option-level `when` and has no `rules`, but every `ruleOverride` entry defines `when`, the UI automatically applies disable-mode dimming and condition hints as well.
 - **`restartRequired`** (boolean, defaults to `true`): May be declared at the top level (default for all options) and/or overridden per option. Unmodified restart-required options stay uncluttered; once modified, they display a compact red `! Restart required` pill inside the card. When a session edits only live options (with no enable/disable or DLL trust changes), closing ModDeck saves immediately and raises `ModDeckApi.Changed` **without prompting for a game restart**. Options with `rules` or `ruleOverride` (pre-load actions) always require a restart.
+- **`sync`** (boolean, optional, 1.3.0+): Controls whether an option participates in ModDeck multiplayer option sync (Steam Lobby / LAN / Direct Connect diff preview, join digest validation, and one-click host sync). Set at top level as the mod-wide default and/or override per option:
+  - **Gameplay mods only**: client-only mods with `ModifiesGameplay = false` in `mod.rules` **never** participate in multiplayer option broadcasts or join digest checks, even if they declare `rules` or `ruleOverride`.
+  - Inside a gameplay mod (`ModifiesGameplay = true`), options with declarative `rules` or `ruleOverride` alter the game's rules hash and **always sync** (even if `"sync": false` is specified).
+  - Other options in gameplay mods default to `true` when `sync` is omitted. Set `"sync": false` for personal HUD, audio, or cosmetic preferences—and for gameplay mods that already implement their own in-lobby parameter negotiation protocol (such as Graphene / StarFlow)—to avoid redundant checks or overwriting friends' local preferences.
+  - Clients strictly validate remote values against their local `moddeck.json`, and only transitively active options (whose `when` chains are satisfied) are hashed or diffed; when all synced options declare `restartRequired: false`, clients apply them live without restarting and can join immediately.
 - **Option-level `inputMode`** (string, defaults to `"auto"`): Controls whether `number` and `text` options edit inline or open a modal input dialog:
   - `"auto"` (default): Bounded `number` options (both slider value boxes and direct-input numbers) edit **inline** right inside the card with automatic range clamping and step snapping; arbitrary `text` options open the modal text-entry dialog.
   - `"inline"`: Forces direct inline editing inside the card (for either `text` or `number`).
@@ -205,7 +211,7 @@ The following optional manifest fields work for both pure `.rules` mods and C# m
 
 ## Reading Options and Live Events from C#
 
-ModDeck configures and locks its storage root once during host initialization, so accidental calls to `ModDeckApi.Configure` from third-party assemblies cannot overwrite the host path. Third-party C# mods use `ModDeck.ModDeckApi` (`ApiVersion == 2`, `Version == "1.2.0"`). Reads are backed by an internal timestamp-and-size validated memory cache so frequent calls avoid repeated disk deserialization, and the cache invalidates automatically on save:
+ModDeck configures and locks its storage root once during host initialization, so accidental calls to `ModDeckApi.Configure` from third-party assemblies cannot overwrite the host path. Third-party C# mods use `ModDeck.ModDeckApi` (`ApiVersion == 2`, `Version == "1.3.0"`). Reads are backed by an internal timestamp-and-size validated memory cache so frequent calls avoid repeated disk deserialization, and the cache invalidates automatically on save:
 
 - `Get(modId, key, fallback)`: Reads one saved string value; returns `fallback` when uninitialized, missing, or unreadable.
 - `TryGet(modId, key, out value)`: Distinguishes missing keys (`false`) from saved empty strings (`true`).

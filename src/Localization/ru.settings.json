@@ -10,18 +10,14 @@
   "ui.settings.optionCount.few": "{0} параметра",
   "ui.settings.changedOptionCount": "Изменено: {0}",
   "ui.settings.enableToEdit": "Включите этот мод, чтобы редактировать его настройки.",
-  "ui.settings.optionTooltip": "{0}\nПо умолчанию  {1}\nИсходное  {2}",
-  "ui.settings.currentValueTooltip": "Текущее  {0}\n{1}",
-  "ui.settings.choicePosition": "{0}/{1}  {2}  ▾",
   "ui.settings.numberRange": "{0}{1} – {2}{1}    Шаг {3}{1}",
-  "ui.settings.sliderHint": "Нажмите или перетащите ползунок для выбора значения. В фокусе используйте клавиши стрелок влево и вправо для точной настройки.",
+  "ui.settings.sliderHint": "Перетащите для выбора; в фокусе используйте ←/→.",
   "ui.settings.introPlainTextFallback": "{0}: описание мода отображается как обычный текст. {1}",
-  "ui.settings.liveBadge": "Сразу · Без перезапуска",
-  "ui.settings.liveTooltipLine": "Применение  Сразу (без перезапуска)",
-  "ui.settings.restartTooltipLine": "Применение  Требуется перезапуск",
   "ui.settings.whenRequires": "Требуется: {0}",
   "ui.settings.whenCondition": "{0} = {1}",
   "ui.settings.whenOr": " / ",
   "ui.settings.whenAnd": "; ",
-  "ui.settings.restartBadge": "! Нужен перезапуск"
+  "ui.settings.restartBadge": "! Нужен перезапуск",
+  "ui.settings.defaultValue": "По умолчанию  {0}",
+  "ui.settings.originalValue": "До изменения  {0}"
 }

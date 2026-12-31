@@ -18,6 +18,7 @@ internal sealed partial class DeckDialog
 {
     private void Refresh(bool resetScroll = false)
     {
+        ApplyBarStyle();
         DrawProfiles();
         DrawList(resetScroll);
         DrawDetails(resetScroll);
@@ -330,7 +331,9 @@ internal sealed partial class DeckDialog
             menu.AddItem((profileOrder == mode ? "✓  " : "") + SortLabel(mode), null, (_, _) => Guard(() =>
             {
                 profileOrder = mode;
+                pendingPresetsScroll = null;
                 DrawProfiles(true);
+                SaveUiStateNow();
             }));
         ShowMenu(menu, sortButton, right: true);
     }
@@ -343,6 +346,8 @@ internal sealed partial class DeckDialog
             var undo = menu.AddItem(L10n.T("ui.lists.profiles.restorePrevious"), null, (_, _) => Run(() => SelectProfile(previous, keepActive: false)));
             Hint(undo, L10n.T("ui.lists.profiles.restorePreviousHint"));
         }
+        menu.AddItem(L10n.T("ui.lists.profiles.copyClipboard"), null, (_, _) => Run(CopyPresetToClipboard));
+        menu.AddItem(L10n.T("ui.lists.profiles.importClipboard"), null, (_, _) => Run(ImportPresetFromClipboard));
         menu.AddItem(L10n.T("ui.lists.profiles.openFolder"), null, (_, _) => Guard(() =>
         {
             Directory.CreateDirectory(deck.Store.Folder);
@@ -362,7 +367,14 @@ internal sealed partial class DeckDialog
     {
         var menu = new ContextMenu();
         foreach (ModFilter item in Filters)
-            menu.AddItem(FilterLabel(item), null, (_, _) => Guard(() => { filter = item; filterButton.Text = FilterLabel(item) + "  ▾"; DrawList(true); }));
+            menu.AddItem(FilterLabel(item), null, (_, _) => Guard(() =>
+            {
+                filter = item;
+                filterButton.Text = FilterLabel(item) + "  ▾";
+                pendingListScroll = null;
+                DrawList(true);
+                SaveUiStateNow();
+            }));
         ShowMenu(menu, filterButton, right: true);
     }
 
@@ -375,7 +387,9 @@ internal sealed partial class DeckDialog
         DrawList();
         if (selected != null && selected.On != selectedWasOn) SyncSelectedToggleState(selected);
         UpdateStatus();
-        if (skipped > 0) _ = OneButtonDialog.Show(StringTools.EscapeForXml(L10n.P("ui.lists.mods.duplicateCopiesSkipped", skipped, skipped)), StringTools.EscapeForXml(L10n.T("ui.lists.actions.ok")));
+        if (skipped > 0)
+            ShowBanner(L10n.P("ui.lists.mods.duplicateCopiesSkipped", skipped, skipped),
+                BannerTone.Warning, autoDismissSeconds: 5.0, key: "duplicate-copies");
     }
 
     private void SyncSelectedToggleState(Mod m)
@@ -394,18 +408,62 @@ internal sealed partial class DeckDialog
         activeSyncOptionStates?.Invoke(null);
     }
 
+    private bool CanUpdateRowInPlace() =>
+        !listSearchPending &&
+        filter is ModFilter.All or ModFilter.Configurable or ModFilter.Yaml or ModFilter.Workshop or ModFilter.Local or ModFilter.BuiltIn or ModFilter.Issues;
+
     private void Toggle(Mod m, bool on)
     {
+        var previous = selected;
+        List<Mod>? displaced = null;
+        if (on && deck.MultipleSources.Contains(m.Id))
+        {
+            for (int i = 0; i < deck.All.Count; i++)
+            {
+                var other = deck.All[i];
+                if (other != m && other.On && other.Id == m.Id)
+                {
+                    displaced ??= [];
+                    displaced.Add(other);
+                }
+            }
+        }
         deck.Toggle(m, on);
-        bool changed = selected != m;
+        bool changed = previous != m;
         selected = m;
-        DrawList();
+        if (CanUpdateRowInPlace())
+        {
+            float height = deck.Compact ? 32 : 40;
+            bool automatic = deck.AutoTrust;
+            if (previous != null && previous != m && modRows.ContainsKey(previous)) ModRow(previous, height, automatic);
+            if (modRows.ContainsKey(m)) ModRow(m, height, automatic);
+            if (displaced != null)
+                for (int i = 0; i < displaced.Count; i++)
+                    if (modRows.ContainsKey(displaced[i])) ModRow(displaced[i], height, automatic);
+            int selectedCount = deck.SelectedCount;
+            listTitle.Text = L10n.P("ui.lists.mods.selectedCount", selectedCount, selectedCount);
+        }
+        else
+        {
+            DrawList();
+        }
         if (changed) DrawDetails(true);
         else SyncSelectedToggleState(m);
         UpdateStatus();
     }
 
-    private readonly record struct RowState(string Name, bool Selected, bool On, float Height, string Change, string Status);
+    private enum ChangeDot { None, Enabled, Disabled, Modified }
+
+    private readonly record struct RowState(
+        string Name,
+        bool Selected,
+        bool On,
+        float Height,
+        string Badge,
+        int BadgeTone,
+        ChangeDot Dot,
+        string HintChange,
+        string HintState);
 
     private sealed class ModRowView
     {
@@ -413,16 +471,17 @@ internal sealed partial class DeckDialog
         public readonly ToggleButton Check;
         public readonly Button Button;
         public readonly WidgetTextRenderer Tag;
+        public readonly StaticWidget Dot;
         public readonly InnerRectProvider? IconBounds;
         public readonly InnerRectProvider? SourceBounds;
         public float LeftPad;
         public float RightPad;
         public RowState State;
 
-        public ModRowView(SimpleBox row, ToggleButton check, Button button, WidgetTextRenderer tag,
+        public ModRowView(SimpleBox row, ToggleButton check, Button button, WidgetTextRenderer tag, StaticWidget dot,
             InnerRectProvider? iconBounds, InnerRectProvider? sourceBounds, float leftPad, float rightPad, RowState state) =>
-            (Row, Check, Button, Tag, IconBounds, SourceBounds, LeftPad, RightPad, State) =
-            (row, check, button, tag, iconBounds, sourceBounds, leftPad, rightPad, state);
+            (Row, Check, Button, Tag, Dot, IconBounds, SourceBounds, LeftPad, RightPad, State) =
+            (row, check, button, tag, dot, iconBounds, sourceBounds, leftPad, rightPad, state);
     }
 
     private readonly Dictionary<Mod, ModRowView> modRows = [];
@@ -438,26 +497,56 @@ internal sealed partial class DeckDialog
 
     private static void LayoutModRowParts(ToggleButton check, Button button, float height)
     {
-        // Keep checkbox at a fixed square width so wide panes never open an awkward gap on the left.
+        // Keep checkbox at a fixed square width flush with the mod row button (zero dead gap).
         float checkW = Math.Clamp(height, 30f, 36f);
         check.AnchorRect = new Rect(0, 0, 0, 1);
         check.Rect = new Rect(2, 0, checkW, 0);
         button.AnchorRect = new Rect(0, 0, 1, 1);
-        button.Rect = new Rect(checkW + 6, 0, -(checkW + 8), 0);
+        button.Rect = new Rect(checkW + 2, 0, -(checkW + 4), 0);
+    }
+
+    private static void UpdateRowDot(StaticWidget dotWidget, ChangeDot dot, bool hasBadge, float rightPad)
+    {
+        bool show = !hasBadge && dot != ChangeDot.None;
+        dotWidget.SelfActive = show;
+        if (!show) return;
+        Color color = dot switch
+        {
+            ChangeDot.Enabled => DotEnabledColor,
+            ChangeDot.Disabled => DotDisabledColor,
+            _ => DotModifiedColor
+        };
+        PaintBox(dotWidget.NineSlice, color, Color.Zero, 0);
+        dotWidget.AnchorRect = new Rect(1f, 0.5f, 0f, 0f);
+        dotWidget.Rect = new Rect(-(rightPad + 8f), -3f, 6f, 6f);
     }
 
     private SimpleBox ModRow(Mod m, float height, bool automatic)
     {
         int pending = PendingCount(m);
-        bool problem = Problem(m);
-        string change = m.On != m.WasOn ? L10n.T(m.On ? "ui.lists.badge.enabled" : "ui.lists.badge.disabled") :
-            m.On && m.Edited ? L10n.T("ui.lists.badge.modified") : m.Pinned ? L10n.T("ui.lists.badge.pinned") : "";
-        bool awaitingTrust = pending > 0 && (!automatic || !m.On);
-        string state = awaitingTrust ? L10n.T("ui.lists.badge.pendingTrust") : HasApproval(m) ? L10n.T("ui.lists.badge.pendingApply") :
-            m.On && pending > 0 ? L10n.T("ui.lists.badge.autoTrust") : problem ? L10n.T("ui.lists.badge.issues") : "";
-        string badge = state.Length > 0 ? state : change;
-        int tone = awaitingTrust || problem || (m.WasOn && !m.On) ? -1 : m.On ? 1 : 0;
-        var key = new RowState(m.DisplayName, selected == m, m.On, height, change, state);
+        bool blockProblem = m.Problem != null || m.ScanError != null || m.RequiresNewerModDeck;
+        bool showIssue = blockProblem || (!m.Compatible && m.On);
+        bool awaitingTrust = m.On && pending > 0 && !automatic;
+        bool autoTrustRisk = m.On && pending > 0 && automatic;
+
+        string badge = showIssue ? L10n.T("ui.lists.badge.issues") :
+            awaitingTrust ? L10n.T("ui.lists.badge.pendingTrust") :
+            autoTrustRisk ? L10n.T("ui.lists.badge.autoTrust") : "";
+        int badgeTone = (showIssue && blockProblem) || awaitingTrust ? -1 :
+            (showIssue || autoTrustRisk) ? 2 : 0;
+
+        ChangeDot dot = m.On != m.WasOn
+            ? (m.On ? ChangeDot.Enabled : ChangeDot.Disabled)
+            : m.On && m.Edited ? ChangeDot.Modified : ChangeDot.None;
+        string hintChange = dot switch
+        {
+            ChangeDot.Enabled => L10n.T("ui.lists.badge.enabled"),
+            ChangeDot.Disabled => L10n.T("ui.lists.badge.disabled"),
+            ChangeDot.Modified => L10n.T("ui.lists.badge.modified"),
+            _ => ""
+        };
+        bool showDot = badge.Length == 0 && dot != ChangeDot.None;
+        var key = new RowState(m.DisplayName, selected == m, m.On, height, badge, badgeTone, dot, hintChange, badge);
 
         if (modRows.TryGetValue(m, out var view))
         {
@@ -486,11 +575,12 @@ internal sealed partial class DeckDialog
                     view.RightPad = srcSize + 16;
                 }
             }
-            UpdateTag(view.Button, view.Tag, badge, tone, view.LeftPad, view.RightPad);
+            UpdateTag(view.Button, view.Tag, badge, badgeTone, view.LeftPad, view.RightPad, showDot);
+            UpdateRowDot(view.Dot, dot, badge.Length != 0, view.RightPad);
             if (!string.Equals(prev.Name, key.Name, StringComparison.Ordinal) ||
-                !string.Equals(prev.Change, key.Change, StringComparison.Ordinal) ||
-                !string.Equals(prev.Status, key.Status, StringComparison.Ordinal))
-                Hint(view.Button, BuildRowHint(key.Name, m.SourceLabel, change, state));
+                !string.Equals(prev.HintChange, key.HintChange, StringComparison.Ordinal) ||
+                !string.Equals(prev.HintState, key.HintState, StringComparison.Ordinal))
+                Hint(view.Button, BuildRowHint(key.Name, m.SourceLabel, hintChange, badge));
             view.State = key;
             return view.Row;
         }
@@ -506,13 +596,17 @@ internal sealed partial class DeckDialog
         };
         row.AddChild(check);
         var button = Btn(key.Name, () => SelectRow(m), key.Selected ? Style.Okay : Style.Flat, true);
+        button.DoubleClicked += (_, _) => { if (!m.Pinned) Guard(() => Toggle(m, !m.On)); };
         var (leftPad, iconBounds) = pictures.Decorate(button, m, height);
         var (rightPad, sourceBounds) = pictures.SourceBadge(button, m, height);
-        var tag = AttachTag(button, badge, tone, leftPad, rightPad);
-        Hint(button, BuildRowHint(key.Name, m.SourceLabel, change, state));
+        var tag = AttachTag(button, badge, badgeTone, leftPad, rightPad, showDot);
+        Hint(button, BuildRowHint(key.Name, m.SourceLabel, hintChange, badge));
         LayoutModRowParts(check, button, height);
         row.AddChild(button);
-        modRows[m] = new ModRowView(row, check, button, tag, iconBounds, sourceBounds, leftPad, rightPad, key);
+        var dotWidget = new StaticWidget { SelfInputActive = false, InputBlockMode = InputBlockMode.Never };
+        UpdateRowDot(dotWidget, dot, badge.Length != 0, rightPad);
+        row.AddChild(dotWidget);
+        modRows[m] = new ModRowView(row, check, button, tag, dotWidget, iconBounds, sourceBounds, leftPad, rightPad, key);
         return row;
     }
 
@@ -526,11 +620,28 @@ internal sealed partial class DeckDialog
 
     private void SelectRow(Mod m)
     {
+        pendingListScroll = null;
         if (selected == m) return;
         var previous = selected;
         selected = m;
         UpdateSelectionRows(previous, m);
         DrawDetails(true);
+    }
+
+    internal void MoveSelectionBy(int delta)
+    {
+        if (delta == 0 || loading) return;
+        var visible = VisibleMods().ToList();
+        if (visible.Count == 0) return;
+        int cur = selected == null ? -1 : visible.IndexOf(selected);
+        int nextIdx = cur < 0
+            ? (delta > 0 ? 0 : visible.Count - 1)
+            : Math.Clamp(cur + delta, 0, visible.Count - 1);
+        var target = visible[nextIdx];
+        if (target == selected) return;
+        SelectRow(target);
+        if (modRows.TryGetValue(target, out var view))
+            list.ScrollBarController.ScrollTo(view.Row.ScreenRect);
     }
 
     private void DrawList(bool resetScroll = false, int maxNewRows = int.MaxValue)
@@ -560,7 +671,9 @@ internal sealed partial class DeckDialog
                 filter = ModFilter.All;
                 filterButton.Text = FilterLabel(filter) + "  ▾";
                 search.Text = "";
+                pendingListScroll = null;
                 DrawList(true);
+                SaveUiStateNow();
             });
             listClearButton.Text = L10n.T("ui.lists.mods.clearSearchFilter");
             rows.Add(listEmptyLabel);
@@ -574,7 +687,12 @@ internal sealed partial class DeckDialog
         list.VerticalScrollBar.Value = resetScroll ? 0 : offset;
     }
 
-    private void OnDetailsToggleChanged() => DrawDetails(true);
+    private void OnDetailsToggleChanged()
+    {
+        if (applyingSavedUiState) return;
+        DrawDetails(false);
+        SaveUiStateNow();
+    }
 
     private void DrawDetails(bool resetScroll = false)
     {
@@ -582,13 +700,27 @@ internal sealed partial class DeckDialog
         ResetInlineFocus();
         ClearSliderFocus();
         ClearFloatingDocks();
+        pictures.ReleaseLargeLogo();
         detailsEnableToggle = null;
         detailsEnableHintLabel = null;
         activeSyncOptionStates = null;
         optionRows.Clear();
         details.Children.Clear();
         detailsToggle.SelfInputActive = aliasButton.SelfInputActive = folderButton.SelfInputActive = selected != null;
-        if (selected is not { } m) { Paragraph(details, L10n.T("ui.lists.details.selectMod"), 17); return; }
+        workshopButton.SelfInputActive = selected != null && Steam.IsInitialized;
+        if (selected is not { } m)
+        {
+            Hint(workshopButton, L10n.T("ui.lists.menu.workshopHint"));
+            Paragraph(details, L10n.T("ui.lists.details.selectMod"), 17);
+            return;
+        }
+        string wsAction = m.Info.InstallSource switch
+        {
+            ModInstallSource.User => L10n.T("ui.lists.menu.uploadWorkshop"),
+            ModInstallSource.Workshop => L10n.T("ui.lists.menu.openWorkshop"),
+            _ => L10n.T("ui.lists.menu.workshop")
+        };
+        Hint(workshopButton, $"{wsAction} · {m.DisplayName}");
         aliasButton.Text = L10n.T(m.Alias == "" ? "ui.lists.details.addAlias" : "ui.lists.details.editAlias");
         var identity = Row(32);
         var titleLabel = TextLine(m.DisplayName, 20, 1);
@@ -643,7 +775,6 @@ internal sealed partial class DeckDialog
             Collect(L10n.T("ui.lists.metadata.folder"), m.Folder.ToString());
             if (m.Id != Entry.Yaml) Collect(L10n.T("ui.lists.metadata.type"), m.Kind);
             if (!string.IsNullOrWhiteSpace(m.MinModDeckVersion)) Collect(L10n.T("ui.lists.metadata.minModDeck"), m.MinModDeckVersion);
-            if (m.HasDeclarativeRules) Collect(L10n.T("ui.lists.metadata.declarativeRules"), L10n.T("ui.lists.metadata.declarativeRulesValue"));
         }
 
         var sourceIcon = pictures.Source(m.Info.InstallSource);
@@ -758,7 +889,7 @@ internal sealed partial class DeckDialog
 
     private async Task EditOption(Mod m, OptionSpec spec, Widget anchor)
     {
-        if (!m.On || selected != m || !Options.IsOptionActive(spec, m.Values)) return;
+        if (!m.On || selected != m || !Options.IsOptionEffectivelyActive(spec, m.Specs, m.Values)) return;
         if (m.LocalOnly(spec.Key))
         {
             await m.ToggleAutoTrust(ConfirmAutoTrust);
@@ -770,7 +901,7 @@ internal sealed partial class DeckDialog
         string current = m.Values[spec.Key];
         if (spec.Kind == "choice")
         {
-            PagedMenu(anchor, spec.Choices.Length, 0, i => (spec.Choices[i] == current ? "✓  " : "") + spec.ChoiceLabel(spec.Choices[i]),
+            PagedMenu(anchor, spec.Choices.Length, 0, i => (spec.Choices[i] == current ? "✓  " : "") + OptionChoiceLabel(m, spec, spec.Choices[i]),
                 i =>
                 {
                     if (activeSyncOptionStates != null && selected == m)
@@ -791,10 +922,16 @@ internal sealed partial class DeckDialog
         {
             string desc = OptionDescription(m, spec);
             string prompt = string.IsNullOrEmpty(desc) ? OptionLabel(m, spec) : $"{OptionLabel(m, spec)}\n{desc}";
-            if (spec.Kind == "number") prompt += "\n" + L10n.T("ui.lists.options.range", Options.Format(spec.Min), spec.Unit, Options.Format(spec.Max), Options.Format(spec.Step));
-            string? result = await TwoButtonTextEntryDialog.Show(StringTools.EscapeForXml(prompt), current, L10n.T("ui.lists.actions.ok"), L10n.T("ui.lists.actions.cancel"));
+            Predicate<string>? validator = null;
+            if (spec.Kind == "number")
+            {
+                prompt += "\n" + L10n.T("ui.lists.options.range", Options.Format(spec.Min), spec.Unit, Options.Format(spec.Max), Options.Format(spec.Step));
+                validator = s => Options.TryParseOptionNumber(spec, s, snapToBounds: false, out _);
+            }
+            string? result = await TwoButtonTextEntryDialog.Show(StringTools.EscapeForXml(prompt), current, L10n.T("ui.lists.actions.ok"), L10n.T("ui.lists.actions.cancel"), validator);
             if (result == null) return;
-            nextValue = result;
+            nextValue = spec.Kind == "number" && Options.TryParseOptionNumber(spec, result, snapToBounds: false, out string normalized)
+                ? normalized : result;
         }
         if (activeSyncOptionStates != null && selected == m)
             ApplyInPlaceChange(m, spec, nextValue, activeSyncOptionStates);

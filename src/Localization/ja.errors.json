@@ -109,7 +109,6 @@
   "log.entry.missingMenuEntry": "{0} でMODボタンのエントリが見つかりませんでした。",
   "log.entry.preloadHookFailed": "起動時の事前読み込みを予約できませんでした。画面を開く際に読み込みます。{0}",
   "log.entry.keepYamlMetadata": "元のYAMLゲームプレイメタデータを維持します。{0}",
-  "log.entry.keepStockMultiplayer": "標準のマルチプレイヤー互換性チェックを維持します。{0}",
   "log.entry.openFailed": "MOD管理を開けませんでした。標準UIへフォールバックします。{0}",
   "log.dialog.loadFailed": "MOD一覧の読み込みに失敗しました。{0}",
   "log.dialog.firstOpenFailed": "初回起動ヒントの表示に失敗しました。{0}",
@@ -134,5 +133,11 @@
   "error.options.invalid-when-mode": "whenMode は \"disable\" または \"hide\" である必要があります。",
   "error.options.when-self-reference": "オプション「{0}」の when 条件は自身を参照できません。",
   "log.rules.newerModDeckRequired": "MOD {0} は ModDeck {1} 以上を必要とします（現在: {2}）。対応しているルールのみ続行して適用します。",
-  "error.options.invalid-input-mode": "inputMode は \"auto\"、\"inline\"、\"dialog\" のいずれかである必要があります。"
+  "error.options.invalid-input-mode": "inputMode は \"auto\"、\"inline\"、\"dialog\" のいずれかである必要があります。",
+  "error.options.invalid-sync": "sync には真偽値（boolean）を指定してください。",
+  "error.import.archive-too-large": "アーカイブが許容サイズまたはファイル数の上限を超えています。",
+  "error.options.when-cycle": "オプション「{0}」の when 条件に循環参照があります。",
+  "log.rules.missingActions": "{0} の宣言的ルールファイル「{1}」に Actions ブロックがないためスキップしました。",
+  "error.import.target-in-use": "「{0}」のファイルが使用中のため置き換えできません。使用中のフォルダやアプリを閉じるか、ゲームを再起動してからやり直してください。",
+  "error.import.duplicate-entry": "アーカイブ内に大文字・小文字を区別しないファイルシステムで競合する重複パスが含まれています。既存のMODは置き換えられませんでした。"
 }

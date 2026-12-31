@@ -109,7 +109,6 @@
   "log.entry.missingMenuEntry": "Не удалось найти кнопку модов в {0}.",
   "log.entry.preloadHookFailed": "Не удалось запланировать предзагрузку при запуске; загрузка произойдёт при открытии. {0}",
   "log.entry.keepYamlMetadata": "Сохраняются исходные метаданные игрового процесса YAML. {0}",
-  "log.entry.keepStockMultiplayer": "Сохраняется стандартная проверка совместимости в сетевой игре. {0}",
   "log.entry.openFailed": "Не удалось открыть менеджер; используется стандартный интерфейс. {0}",
   "log.dialog.loadFailed": "Не удалось прочитать список модов. {0}",
   "log.dialog.firstOpenFailed": "Не удалось показать подсказку при первом открытии. {0}",
@@ -134,5 +133,11 @@
   "error.options.invalid-when-mode": "whenMode должно быть \"disable\" или \"hide\".",
   "error.options.when-self-reference": "Условие when параметра «{0}» не может ссылаться на самого себя.",
   "log.rules.newerModDeckRequired": "Мод {0} требует ModDeck {1} или новее (текущая: {2}); поддерживаемые правила будут применены.",
-  "error.options.invalid-input-mode": "inputMode должен быть \"auto\", \"inline\" или \"dialog\"."
+  "error.options.invalid-input-mode": "inputMode должен быть \"auto\", \"inline\" или \"dialog\".",
+  "error.options.invalid-sync": "Поле sync должно иметь логическое значение (boolean).",
+  "error.import.archive-too-large": "Архив превышает допустимый размер или максимальное число файлов.",
+  "error.options.when-cycle": "Условие when параметра «{0}» создаёт циклическую зависимость.",
+  "log.rules.missingActions": "В файле декларативных правил «{1}» для {0} отсутствует блок Actions; пропущено.",
+  "error.import.target-in-use": "Не удаётся заменить «{0}», так как файлы используются. Закройте использующие папку программы или перезапустите игру и повторите попытку.",
+  "error.import.duplicate-entry": "Архив содержит повторяющиеся пути файлов, конфликтующие без учёта регистра. Существующий мод не был заменён."
 }

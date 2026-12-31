@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
@@ -19,10 +18,12 @@ internal sealed record Library(string Path, Guid Id, string Digest)
         var assembly = typeof(HarmonyLib.Harmony).Assembly;
         using var file = File.OpenRead(assembly.Location);
         return new(assembly.Location, assembly.ManifestModule.ModuleVersionId, Convert.ToHexString(SHA256.HashData(file)));
-    });
+    }, LazyThreadSafetyMode.PublicationOnly);
 
-    private sealed record CachedDll(long Ticks, long Length, Library? Result);
-    private static readonly ConcurrentDictionary<string, CachedDll> DllCache = new(StringComparer.OrdinalIgnoreCase);
+    private const int MaxDllCacheEntries = 4096;
+    private static readonly BoundedFileCache<Library?> DllCache = new(MaxDllCacheEntries);
+
+    internal static int DllCacheCount => DllCache.Count;
 
     internal static Library[] Scan(string folder, bool useCache = true)
     {
@@ -34,32 +35,34 @@ internal sealed record Library(string Path, Guid Id, string Digest)
             AttributesToSkip = FileAttributes.ReparsePoint,
             MatchCasing = MatchCasing.CaseInsensitive
         };
-        foreach (string path in Directory.EnumerateFiles(folder, "*.dll", policy).Order(StringComparer.OrdinalIgnoreCase))
+        foreach (string path in Directory.EnumerateFiles(folder, "*.dll", policy))
         {
             string fullPath = System.IO.Path.GetFullPath(path);
-            FileInfo? info = useCache ? new FileInfo(fullPath) : null;
-            long ticks = info != null && info.Exists ? info.LastWriteTimeUtc.Ticks : 0;
-            long length = info != null && info.Exists ? info.Length : -1;
-            if (useCache && length >= 0 && DllCache.TryGetValue(fullPath, out var cached) &&
-                cached.Ticks == ticks && cached.Length == length)
+            if (useCache)
             {
-                if (cached.Result != null) files.Add(cached.Result);
-                continue;
+                var info = new FileInfo(fullPath);
+                if (info.Exists && DllCache.TryGet(fullPath, new FileStamp(info.LastWriteTimeUtc.Ticks, info.Length), out var cached))
+                {
+                    if (cached != null) files.Add(cached);
+                    continue;
+                }
             }
 
+            long cacheVersion = useCache ? DllCache.Version : 0;
             using var file = File.OpenRead(fullPath);
+            FileStamp stamp = useCache ? AtomicFile.ReadStamp(file.SafeFileHandle, file.Length) : default;
             try
             {
                 using var pe = new PEReader(file, PEStreamOptions.LeaveOpen);
                 if (!pe.HasMetadata)
                 {
-                    if (useCache && length >= 0) DllCache[fullPath] = new CachedDll(ticks, length, null);
+                    if (useCache) DllCache.Set(fullPath, stamp, null, cacheVersion);
                     continue;
                 }
                 var md = pe.GetMetadataReader();
                 if (!md.IsAssembly)
                 {
-                    if (useCache && length >= 0) DllCache[fullPath] = new CachedDll(ticks, length, null);
+                    if (useCache) DllCache.Set(fullPath, stamp, null, cacheVersion);
                     continue;
                 }
                 string assembly = md.GetString(md.GetAssemblyDefinition().Name);
@@ -75,7 +78,7 @@ internal sealed record Library(string Path, Guid Id, string Digest)
                     string harmonyDigest = Convert.ToHexString(SHA256.HashData(file));
                     if (harmonyDigest == host.Digest)
                     {
-                        if (useCache && length >= 0) DllCache[fullPath] = new CachedDll(ticks, length, null);
+                        if (useCache) DllCache.Set(fullPath, stamp, null, cacheVersion);
                         continue;
                     }
                     throw new InvalidDataException(L10n.T("error.trust.harmony-mismatch"));
@@ -83,15 +86,17 @@ internal sealed record Library(string Path, Guid Id, string Digest)
                 file.Position = 0;
                 string digest = Convert.ToHexString(SHA256.HashData(file));
                 var lib = new Library(fullPath, id, digest);
-                if (useCache && length >= 0) DllCache[fullPath] = new CachedDll(ticks, length, lib);
+                if (useCache) DllCache.Set(fullPath, stamp, lib, cacheVersion);
                 files.Add(lib);
             }
             catch (BadImageFormatException)
             {
                 // Native libraries aren't YAML-managed.
-                if (useCache && length >= 0) DllCache[fullPath] = new CachedDll(ticks, length, null);
+                if (useCache) DllCache.Set(fullPath, stamp, null, cacheVersion);
             }
         }
+        if (files.Count > 1)
+            files.Sort(static (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Path, b.Path));
         return files.Count == 0 ? [] : files.ToArray();
     }
 }
@@ -100,7 +105,9 @@ internal sealed record Library(string Path, Guid Id, string Digest)
 internal sealed class Trust
 {
     private const BindingFlags Flags = BindingFlags.Static | BindingFlags.NonPublic;
-    private static readonly Version ExpectedVersion = new(1, 4, 4, 0);
+    private static readonly Version MinSupportedVersion = new(1, 4, 4, 0);
+    private static readonly object ConnectGate = new();
+    private static bool connectAttempted;
     private static Trust? cachedConnection;
     private readonly TrustMap known;
     private readonly HashSet<AbsolutePath> folders;
@@ -110,18 +117,33 @@ internal sealed class Trust
     private readonly Action<ModInfo, string, Guid> accept;
     private readonly Func<ModInfo, string?> scan;
 
+    internal static bool IsCompatibleLoaderVersion(Version? version) =>
+        version != null && version.Major == 1 && version.Minor == 4 && version >= MinSupportedVersion;
+
     public static Trust? Connect()
     {
-        if (cachedConnection != null) return cachedConnection;
-        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+        lock (ConnectGate)
         {
-            var name = assembly.GetName();
-            if (name.Name != "ModLoader") continue;
-            if (name.Version == ExpectedVersion && assembly.GetType("ModLoader.ModLoader") is { } type)
-                return cachedConnection = new Trust(type);
-            return null;
+            if (connectAttempted) return cachedConnection;
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                var name = assembly.GetName();
+                if (name.Name != "ModLoader") continue;
+                connectAttempted = true;
+                if (IsCompatibleLoaderVersion(name.Version) && assembly.GetType("ModLoader.ModLoader") is { } type)
+                {
+                    try { return cachedConnection = new Trust(type); }
+                    catch (Exception e)
+                    {
+                        Halfling.Logging.Logger.Log($"[ModDeck] YAML {name.Version} signature mismatch, falling back to stock trust UI: {e.Message}");
+                        return cachedConnection = null;
+                    }
+                }
+                return cachedConnection = null;
+            }
+            connectAttempted = true;
+            return cachedConnection = null;
         }
-        return null;
     }
 
     internal Trust(Type type)
@@ -133,8 +155,14 @@ internal sealed class Trust
         files = Get<FileMap>("LibraryFiles");
         seen = Get<Dictionary<AbsolutePath, HashSet<Guid>>>("EncounteredLibraries");
         problems = Get<HashSet<AbsolutePath>>("ModsWithProblematicLibs");
-        accept = type.GetMethod("AddTrustedLibrary", Flags)!.CreateDelegate<Action<ModInfo, string, Guid>>();
-        scan = type.GetMethod("LoadLibsForMod", Flags)!.CreateDelegate<Func<ModInfo, string?>>();
+        if (type.GetMethod("SettingsWritePostfix", Flags) == null)
+            throw new MissingMethodException(type.FullName, "SettingsWritePostfix");
+        var acceptMethod = type.GetMethod("AddTrustedLibrary", Flags, null, [typeof(ModInfo), typeof(string), typeof(Guid)], null)
+            ?? throw new MissingMethodException(type.FullName, "AddTrustedLibrary");
+        var scanMethod = type.GetMethod("LoadLibsForMod", Flags, null, [typeof(ModInfo)], null)
+            ?? throw new MissingMethodException(type.FullName, "LoadLibsForMod");
+        accept = acceptMethod.CreateDelegate<Action<ModInfo, string, Guid>>();
+        scan = scanMethod.CreateDelegate<Func<ModInfo, string?>>();
     }
 
     internal bool Trusted(Mod m, Library file) => folders.Contains(m.Folder) ||
@@ -234,6 +262,32 @@ internal sealed class Trust
         };
     }
 
+    private static bool IsPathInsideFolder(string filePath, string folderPath)
+    {
+        if (string.IsNullOrEmpty(filePath)) return false;
+        string fullFile = Path.GetFullPath(filePath);
+        string fullFolder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderPath));
+        string prefix = fullFolder.EndsWith(Path.DirectorySeparatorChar)
+            ? fullFolder : fullFolder + Path.DirectorySeparatorChar;
+        return fullFile.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool NeedsRescan(Mod m, IReadOnlySet<Library> grants)
+    {
+        if (!seen.TryGetValue(m.Folder, out var existingList)) return true;
+        for (int i = 0; i < m.Libraries.Length; i++)
+        {
+            var lib = m.Libraries[i];
+            if (!grants.Contains(lib)) continue;
+            if (!existingList.Contains(lib.Id) ||
+                !files.TryGetValue(lib.Id, out var state) ||
+                state.Duplicate || (state.Consented && state.Error != null) ||
+                !string.Equals(Path.GetFullPath(state.File), lib.Path, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     internal void Commit(Deck deck, IReadOnlySet<Library> grants)
     {
         CheckSelection(deck);
@@ -243,11 +297,37 @@ internal sealed class Trust
             // Always verify live disk bytes before recording trust.
             if (!m.Libraries.SequenceEqual(Library.Scan(m.Folder.ToString(), useCache: false)))
                 throw new IOException(L10n.T("error.trust.files-changed", m.Name));
-            if (!seen.ContainsKey(m.Folder)) scan(m.Info);
+            if (NeedsRescan(m, grants))
+            {
+                string folderPath = m.Folder.ToString();
+                problems.Remove(m.Folder);
+                if (seen.Remove(m.Folder, out var oldIds))
+                {
+                    foreach (var oldId in oldIds)
+                    {
+                        if (files.TryGetValue(oldId, out var oldState) &&
+                            (IsPathInsideFolder(oldState.File, folderPath) || !File.Exists(oldState.File)))
+                            files.Remove(oldId);
+                    }
+                }
+                for (int i = 0; i < m.Libraries.Length; i++)
+                {
+                    var lib = m.Libraries[i];
+                    if (files.TryGetValue(lib.Id, out var prevState) &&
+                        !string.Equals(Path.GetFullPath(prevState.File), lib.Path, StringComparison.OrdinalIgnoreCase) &&
+                        !File.Exists(prevState.File))
+                    {
+                        files.Remove(lib.Id);
+                        foreach (var kv in seen)
+                            kv.Value.Remove(lib.Id);
+                    }
+                }
+                scan(m.Info);
+            }
             foreach (var lib in m.Libraries.Where(grants.Contains))
             {
                 if (!seen.TryGetValue(m.Folder, out var list) || !list.Contains(lib.Id) ||
-                    !files.TryGetValue(lib.Id, out var state) || state.Duplicate || state.Consented && state.Error != null ||
+                    !files.TryGetValue(lib.Id, out var state) || state.Duplicate || (state.Consented && state.Error != null) ||
                     !string.Equals(Path.GetFullPath(state.File), lib.Path, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException(L10n.T("error.trust.yaml-unconfirmed-library", m.Name, lib.Name));
                 if (!Trusted(m, lib)) accept(m.Info, lib.Name, lib.Id);

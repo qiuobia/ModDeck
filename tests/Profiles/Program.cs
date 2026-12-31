@@ -120,6 +120,39 @@ try
     Check(store.List(out errors).Count == 1 && errors[0].Contains("4 MiB") && errors[0].Contains("exceeds"));
     L10n.SetLanguage("zh-cn");
     Check(store.List(out errors).Count == 1 && errors[0].Contains("4 MiB") && errors[0].Contains("超过"));
+
+    // 1.3.0: Clipboard text format / parse round-trip
+    var clipProfile = new Profile("剪贴板联机样板", ["mod.a", "mod.b"],
+        new() { ["mod.a"] = new() { ["speed"] = "75", ["note"] = "hello\nworld" } },
+        Sources: new() { ["mod.a"] = "workshop/111222" },
+        Workshop: new() { ["mod.a"] = "111222", ["mod.b"] = "333444" });
+    string formatted = ProfileStore.FormatText(clipProfile);
+    var parsedClip = ProfileStore.ParseText("\uFEFF" + formatted);
+    Check(parsedClip.Name == clipProfile.Name &&
+        parsedClip.Mods.SequenceEqual(clipProfile.Mods) &&
+        parsedClip.Options["mod.a"]["speed"] == "75" &&
+        parsedClip.Options["mod.a"]["note"] == "hello\nworld" &&
+        parsedClip.Sources!["mod.a"] == "workshop/111222" &&
+        parsedClip.Workshop!["mod.b"] == "333444");
+    Throws<InvalidDataException>(() => ProfileStore.ParseText("not valid yaml at all"));
+    Throws<InvalidDataException>(() => ProfileStore.ParseText(new string('a', 4 * 1024 * 1024 + 10)));
+
+    // Wave 1-A regressions: tab whitespace, empty inline sources/workshop, lone surrogate error, Trash pruning
+    const string tabbedYaml = "name: \"制表符样板\"\t\n\t\nmods:\t\n  - \"mod.a\"\t\nsources: {}\t\nworkshop: {}\t\noptions: {}\t\n";
+    var parsedTabbed = ProfileStore.ParseText(tabbedYaml);
+    Check(parsedTabbed.Name == "制表符样板" && parsedTabbed.Mods.SequenceEqual(["mod.a"]) &&
+        parsedTabbed.Sources == null && parsedTabbed.Workshop == null && parsedTabbed.Options.Count == 0);
+    Throws<InvalidDataException>(() => ProfileStore.ParseText("name: \"bad\"\nmods: []\noptions: {}\n" + "\uD800"));
+
+    string pruneRoot = Path.Combine(root, "prune-trash-test");
+    var pruneStore = new ProfileStore(pruneRoot);
+    for (int i = 0; i < 35; i++)
+    {
+        pruneStore.Save(new Profile("temp-prune", [], new()), overwrite: true);
+        pruneStore.Delete("temp-prune");
+    }
+    Check(Directory.GetDirectories(Path.Combine(pruneStore.Folder, "Trash")).Length <= 30);
+
     Console.WriteLine($"PASS: {checks} profile checks");
 }
 finally

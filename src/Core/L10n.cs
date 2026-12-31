@@ -111,29 +111,71 @@ internal static class L10n
     internal static string T(string key) => LookupText(current.Table, key);
 
     internal static string T(string key, object? arg0) =>
-        string.Format(CultureInfo.InvariantCulture, LookupText(current.Table, key), arg0);
+        SafeFormat(key, LookupText(current.Table, key), arg0);
 
     internal static string T(string key, object? arg0, object? arg1) =>
-        string.Format(CultureInfo.InvariantCulture, LookupText(current.Table, key), arg0, arg1);
+        SafeFormat(key, LookupText(current.Table, key), arg0, arg1);
 
     internal static string T(string key, params object?[] args)
     {
         string text = LookupText(current.Table, key);
-        return args.Length == 0 ? text : string.Format(CultureInfo.InvariantCulture, text, args);
+        return args.Length == 0 ? text : SafeFormat(key, text, args);
     }
 
     internal static string P(string key, int count) => LookupPlural(current, key, count);
 
     internal static string P(string key, int count, object? arg0) =>
-        string.Format(CultureInfo.InvariantCulture, LookupPlural(current, key, count), arg0);
+        SafeFormat(key, LookupPlural(current, key, count), arg0);
 
     internal static string P(string key, int count, object? arg0, object? arg1) =>
-        string.Format(CultureInfo.InvariantCulture, LookupPlural(current, key, count), arg0, arg1);
+        SafeFormat(key, LookupPlural(current, key, count), arg0, arg1);
 
     internal static string P(string key, int count, params object?[] args)
     {
         string text = LookupPlural(current, key, count);
-        return args.Length == 0 ? text : string.Format(CultureInfo.InvariantCulture, text, args);
+        return args.Length == 0 ? text : SafeFormat(key, text, args);
+    }
+
+    private static string SafeFormat(string key, string text, object? arg0)
+    {
+        try { return string.Format(CultureInfo.InvariantCulture, text, arg0); }
+        catch (FormatException)
+        {
+            if (EnglishTable.Entries.TryGetValue(key, out var en) && !ReferenceEquals(en, text))
+            {
+                try { return string.Format(CultureInfo.InvariantCulture, en, arg0); }
+                catch (FormatException) { }
+            }
+            return $"{text} [{arg0}]";
+        }
+    }
+
+    private static string SafeFormat(string key, string text, object? arg0, object? arg1)
+    {
+        try { return string.Format(CultureInfo.InvariantCulture, text, arg0, arg1); }
+        catch (FormatException)
+        {
+            if (EnglishTable.Entries.TryGetValue(key, out var en) && !ReferenceEquals(en, text))
+            {
+                try { return string.Format(CultureInfo.InvariantCulture, en, arg0, arg1); }
+                catch (FormatException) { }
+            }
+            return $"{text} [{arg0}, {arg1}]";
+        }
+    }
+
+    private static string SafeFormat(string key, string text, object?[] args)
+    {
+        try { return string.Format(CultureInfo.InvariantCulture, text, args); }
+        catch (FormatException)
+        {
+            if (EnglishTable.Entries.TryGetValue(key, out var en) && !ReferenceEquals(en, text))
+            {
+                try { return string.Format(CultureInfo.InvariantCulture, en, args); }
+                catch (FormatException) { }
+            }
+            return $"{text} [{string.Join(", ", args)}]";
+        }
     }
 
     internal static string PluralForm(string lang, int count)
@@ -221,13 +263,15 @@ internal static class L10n
         foreach (string resource in ResourceNames)
         {
             if (!resource.StartsWith(prefix, StringComparison.Ordinal)) continue;
-            using var stream = assembly.GetManifestResourceStream(resource)!;
+            using var stream = assembly.GetManifestResourceStream(resource);
+            if (stream == null) continue;
             using var doc = JsonDocument.Parse(stream);
             foreach (var prop in doc.RootElement.EnumerateObject())
             {
+                if (prop.Value.ValueKind != JsonValueKind.String) continue;
                 string key = prop.Name;
                 string value = prop.Value.GetString()!;
-                entries.Add(key, value);
+                entries[key] = value;
                 int dot = key.LastIndexOf('.');
                 if (dot > 0)
                 {

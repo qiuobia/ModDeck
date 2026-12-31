@@ -9,18 +9,14 @@
   "ui.settings.optionCount.one": "{0} Option",
   "ui.settings.changedOptionCount": "{0} geändert",
   "ui.settings.enableToEdit": "Aktiviere diese Mod, um ihre Einstellungen zu bearbeiten.",
-  "ui.settings.optionTooltip": "{0}\nStandard  {1}\nOriginal  {2}",
-  "ui.settings.currentValueTooltip": "Aktuell  {0}\n{1}",
-  "ui.settings.choicePosition": "{0}/{1}  {2}  ▾",
   "ui.settings.numberRange": "{0}{1} – {2}{1}    Schritt {3}{1}",
-  "ui.settings.sliderHint": "Klicken oder ziehen, um einen Wert zu wählen. Bei Fokus mit den Pfeiltasten links/rechts feinjustieren.",
+  "ui.settings.sliderHint": "Ziehen zum Einstellen; mit ←/→ feinjustieren.",
   "ui.settings.introPlainTextFallback": "{0}: Mod-Beschreibung wird als Klartext angezeigt. {1}",
-  "ui.settings.liveBadge": "Sofort aktiv · Kein Neustart",
-  "ui.settings.liveTooltipLine": "Übernahme  Sofort (kein Neustart)",
-  "ui.settings.restartTooltipLine": "Übernahme  Neustart erforderlich",
   "ui.settings.whenRequires": "Erfordert: {0}",
   "ui.settings.whenCondition": "{0} = {1}",
   "ui.settings.whenOr": " / ",
   "ui.settings.whenAnd": "; ",
-  "ui.settings.restartBadge": "! Neustart nötig"
+  "ui.settings.restartBadge": "! Neustart nötig",
+  "ui.settings.defaultValue": "Standard  {0}",
+  "ui.settings.originalValue": "Vor Änderung  {0}"
 }

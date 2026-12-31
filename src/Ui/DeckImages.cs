@@ -15,11 +15,12 @@ using Drawing = System.Drawing;
 
 namespace ModDeck;
 
-// Process-shared chrome/squircle/source textures plus a bounded LRU cache for mod icons/logos,
-// automatically reset if App.Graphics changes (e.g., across headless test runs).
+// Process-shared chrome/squircle/source textures plus dual-pool ref-counted LRU caches
+// for small mod icons vs large detail logos, automatically reset if App.Graphics changes.
 internal sealed class DeckImages : IDisposable
 {
-    private const int MaxModImages = 128;
+    private const int MaxSmallIcons = 256;
+    private const int MaxLargeLogos = 16;
 
     private sealed class SharedCache
     {
@@ -27,8 +28,13 @@ internal sealed class DeckImages : IDisposable
         public readonly Dictionary<string, Texture?> Chrome = new(StringComparer.OrdinalIgnoreCase);
         public readonly Texture?[] Sources = new Texture?[3];
         public readonly bool[] SourcesLoaded = new bool[3];
-        public readonly Dictionary<string, LinkedListNode<ModImageEntry>> ModImages = new(StringComparer.OrdinalIgnoreCase);
-        public readonly LinkedList<ModImageEntry> Lru = new();
+        public readonly Dictionary<string, LinkedListNode<ModImageEntry>> SmallIcons = new(StringComparer.OrdinalIgnoreCase);
+        public readonly LinkedList<ModImageEntry> SmallLru = new();
+        public readonly Dictionary<string, LinkedListNode<ModImageEntry>> LargeLogos = new(StringComparer.OrdinalIgnoreCase);
+        public readonly LinkedList<ModImageEntry> LargeLru = new();
+        public readonly Dictionary<string, int> RefCounts = new(StringComparer.OrdinalIgnoreCase);
+        public readonly List<Texture> DeferredDispose = new();
+        public int ActiveLargeRefCount;
 
         public SharedCache(GraphicsManager graphics) => Graphics = graphics;
 
@@ -37,15 +43,31 @@ internal sealed class DeckImages : IDisposable
             foreach (var tex in Chrome.Values) tex?.Dispose();
             Chrome.Clear();
             for (int i = 0; i < Sources.Length; i++) { Sources[i]?.Dispose(); Sources[i] = null; SourcesLoaded[i] = false; }
-            foreach (var entry in Lru) entry.Texture?.Dispose();
-            Lru.Clear();
-            ModImages.Clear();
+            foreach (var entry in SmallLru) entry.Texture?.Dispose();
+            SmallLru.Clear();
+            SmallIcons.Clear();
+            foreach (var entry in LargeLru) entry.Texture?.Dispose();
+            LargeLru.Clear();
+            LargeLogos.Clear();
+            foreach (var tex in DeferredDispose) tex.Dispose();
+            DeferredDispose.Clear();
+            RefCounts.Clear();
+            ActiveLargeRefCount = 0;
         }
     }
 
     private sealed record ModImageEntry(string Key, long Ticks, long Length, Texture? Texture);
 
     private static SharedCache? shared;
+
+    private SharedCache? boundStore;
+    private readonly HashSet<string> heldSmallKeys = new(StringComparer.OrdinalIgnoreCase);
+    private string? heldLargeKey;
+
+    internal static int CachedSmallIconCount => shared?.SmallLru.Count ?? 0;
+    internal static int CachedLargeLogoCount => shared?.LargeLru.Count ?? 0;
+    internal static int ActiveReferenceCount => shared?.RefCounts.Count ?? 0;
+    internal static int DeferredDisposeCount => shared?.DeferredDispose.Count ?? 0;
 
     private static SharedCache Store()
     {
@@ -202,6 +224,12 @@ internal sealed class DeckImages : IDisposable
     {
         if (GameApp.Rules.Menus.SettingsIcon is { } gear) Attach(button, gear, InnerRectMode.Center, 36);
         else button.Text = L10n.T("ui.action.settings");
+    }
+
+    internal void Workshop(Button button)
+    {
+        if (Steam is { } steam) Attach(button, steam, InnerRectMode.Center, 22);
+        else button.Text = L10n.T("ui.lists.menu.workshop");
     }
 
     private static Texture? ToolIcon(bool filter) => CachedChrome(filter ? "tool/filter" : "tool/sort", () =>
@@ -387,9 +415,82 @@ internal sealed class DeckImages : IDisposable
         return (size + 13, Attach(button, author, InnerRectMode.Left, size));
     }
 
+    private static void DecrementRef(SharedCache s, string key)
+    {
+        if (!s.RefCounts.TryGetValue(key, out int count)) return;
+        if (count <= 1) s.RefCounts.Remove(key);
+        else s.RefCounts[key] = count - 1;
+    }
+
+    private void AcquireRef(SharedCache s, string key, bool isLarge)
+    {
+        if (!ReferenceEquals(boundStore, s))
+        {
+            heldSmallKeys.Clear();
+            heldLargeKey = null;
+            boundStore = s;
+        }
+        if (!isLarge)
+        {
+            if (heldSmallKeys.Add(key))
+                s.RefCounts[key] = s.RefCounts.GetValueOrDefault(key) + 1;
+            return;
+        }
+        if (string.Equals(heldLargeKey, key, StringComparison.OrdinalIgnoreCase)) return;
+        ReleaseLargeLogo();
+        heldLargeKey = key;
+        s.RefCounts[key] = s.RefCounts.GetValueOrDefault(key) + 1;
+        s.ActiveLargeRefCount++;
+    }
+
+    internal void ReleaseLargeLogo()
+    {
+        if (heldLargeKey is not { } oldKey) return;
+        heldLargeKey = null;
+        if (boundStore is not { } s || !ReferenceEquals(s, shared)) return;
+        DecrementRef(s, oldKey);
+        s.ActiveLargeRefCount = Math.Max(0, s.ActiveLargeRefCount - 1);
+        EvictPool(s.LargeLru, s.LargeLogos, MaxLargeLogos, s.RefCounts);
+        DrainDeferredIfSafe(s);
+    }
+
+    private static void EvictPool(
+        LinkedList<ModImageEntry> lru,
+        Dictionary<string, LinkedListNode<ModImageEntry>> map,
+        int limit,
+        Dictionary<string, int> refCounts)
+    {
+        if (lru.Count <= limit) return;
+        var node = lru.Last;
+        while (node != null && lru.Count > limit)
+        {
+            var prev = node.Previous;
+            if (refCounts.GetValueOrDefault(node.Value.Key) <= 0)
+            {
+                lru.Remove(node);
+                map.Remove(node.Value.Key);
+                node.Value.Texture?.Dispose();
+            }
+            node = prev;
+        }
+    }
+
+    private static void DrainDeferredIfSafe(SharedCache s)
+    {
+        if (s.RefCounts.Count != 0 || s.DeferredDispose.Count == 0) return;
+        for (int i = 0; i < s.DeferredDispose.Count; i++)
+            s.DeferredDispose[i].Dispose();
+        s.DeferredDispose.Clear();
+    }
+
     internal Texture? LoadImage(string path, int mipLevels = 2)
     {
         var s = Store();
+        bool isLarge = mipLevels >= 2;
+        var map = isLarge ? s.LargeLogos : s.SmallIcons;
+        var lru = isLarge ? s.LargeLru : s.SmallLru;
+        int limit = isLarge ? MaxLargeLogos : MaxSmallIcons;
+
         string key = $"{mipLevels}|{path}";
         long ticks = 0, length = -1;
         try
@@ -401,16 +502,21 @@ internal sealed class DeckImages : IDisposable
         }
         catch { return null; }
 
-        if (s.ModImages.TryGetValue(key, out var node))
+        if (map.TryGetValue(key, out var node))
         {
             if (node.Value.Ticks == ticks && node.Value.Length == length)
             {
-                if (s.Lru.First != node) { s.Lru.Remove(node); s.Lru.AddFirst(node); }
+                if (lru.First != node) { lru.Remove(node); lru.AddFirst(node); }
+                AcquireRef(s, key, isLarge);
                 return node.Value.Texture;
             }
-            node.Value.Texture?.Dispose();
-            s.Lru.Remove(node);
-            s.ModImages.Remove(key);
+            if (node.Value.Texture is { } oldTex)
+            {
+                if (s.RefCounts.GetValueOrDefault(key) > 0) s.DeferredDispose.Add(oldTex);
+                else oldTex.Dispose();
+            }
+            lru.Remove(node);
+            map.Remove(key);
         }
 
         Texture? loaded;
@@ -426,15 +532,10 @@ internal sealed class DeckImages : IDisposable
         }
 
         var entry = new ModImageEntry(key, ticks, length, loaded);
-        var fresh = s.Lru.AddFirst(entry);
-        s.ModImages[key] = fresh;
-        while (s.Lru.Count > MaxModImages)
-        {
-            var oldest = s.Lru.Last!;
-            s.Lru.RemoveLast();
-            s.ModImages.Remove(oldest.Value.Key);
-            oldest.Value.Texture?.Dispose();
-        }
+        var fresh = lru.AddFirst(entry);
+        map[key] = fresh;
+        AcquireRef(s, key, isLarge);
+        EvictPool(lru, map, limit, s.RefCounts);
         return loaded;
     }
 
@@ -761,6 +862,39 @@ internal sealed class DeckImages : IDisposable
         b.StateDisabledTextRenderer.Color = normalColor;
     }
 
-    // Shared GPU textures persist across dialog opens to eliminate rebuild stalls.
-    public void Dispose() { }
+    // Release this dialog's texture references; free large detail logos and excess icons
+    // once no open dialog holds them, while keeping lightweight shared chrome/squircle textures.
+    public void Dispose()
+    {
+        var s = boundStore;
+        bool activeStore = s != null && ReferenceEquals(s, shared);
+        if (heldLargeKey is { } largeKey)
+        {
+            heldLargeKey = null;
+            if (activeStore)
+            {
+                DecrementRef(s!, largeKey);
+                s!.ActiveLargeRefCount = Math.Max(0, s.ActiveLargeRefCount - 1);
+            }
+        }
+        if (heldSmallKeys.Count > 0)
+        {
+            if (activeStore)
+            {
+                foreach (var key in heldSmallKeys)
+                    DecrementRef(s!, key);
+            }
+            heldSmallKeys.Clear();
+        }
+        boundStore = null;
+        if (!activeStore) return;
+
+        if (s!.ActiveLargeRefCount == 0 && s.LargeLru.Count > 0)
+            EvictPool(s.LargeLru, s.LargeLogos, 0, s.RefCounts);
+        else
+            EvictPool(s.LargeLru, s.LargeLogos, MaxLargeLogos, s.RefCounts);
+
+        EvictPool(s.SmallLru, s.SmallIcons, MaxSmallIcons, s.RefCounts);
+        DrainDeferredIfSafe(s);
+    }
 }

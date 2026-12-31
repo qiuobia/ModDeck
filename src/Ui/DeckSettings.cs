@@ -32,6 +32,7 @@ internal sealed partial class DeckDialog
         DtdProcessing = DtdProcessing.Prohibit,
         XmlResolver = null
     };
+    private const int MaxXmlValidCacheEntries = 512;
     private static readonly ConcurrentDictionary<string, bool> XmlValidCache = new(StringComparer.Ordinal);
     private static readonly Dictionary<Color, Sprite> SolidSpriteCache = new();
 
@@ -59,7 +60,7 @@ internal sealed partial class DeckDialog
         activeInlineCancel = null;
         AddOneTimePreInputCallback(_ =>
         {
-            if (focusedInlineField == null) finishButton.Hotkey = Inputs.General.Cancel;
+            if (focusedInlineField == null && focusedSearchField == null) finishButton.Hotkey = Inputs.General.Cancel;
         });
     }
 
@@ -69,7 +70,7 @@ internal sealed partial class DeckDialog
         focusedInlineField = null;
         activeInlineCancel = null;
         prev?.FocusController.RelinquishFocus();
-        finishButton.Hotkey = Inputs.General.Cancel;
+        if (focusedSearchField == null) finishButton.Hotkey = Inputs.General.Cancel;
     }
 
     private void ClearSliderFocus()
@@ -100,10 +101,10 @@ internal sealed partial class DeckDialog
             App.Graphics.Draw(new BlurQuad(uiRect, uvRect, sprite.UVRect));
         }
 
-        void DrawFallbackSlice(GuiSprite sprite, NineSliceFlags flags)
+        void DrawFallbackSlice(GuiSprite sprite, NineSliceFlags flags, Color scaleColor)
         {
             if ((nineSlice.Flags & flags) == flags)
-                App.Graphics.Draw(new Quad(sprite.RectProvider.ScreenRect, sprite.UVRect));
+                App.Graphics.Draw(new Quad(sprite.RectProvider.ScreenRect, scaleColor, sprite.UVRect));
         }
 
         void _OnRender(GraphicsManager gfx, IntRect pixelRect, Rect uiScreenRect, Color colorScale)
@@ -114,15 +115,15 @@ internal sealed partial class DeckDialog
                 if (rules.BlurFallbackMaterial == null) return;
                 App.Graphics.SetToMaterial(rules.BlurFallbackMaterial);
                 App.Graphics.Texture = nineSlice.CenterSprite.Texture;
-                DrawFallbackSlice(nineSlice.TopLeftSprite, NineSliceFlags.Left | NineSliceFlags.Top);
-                DrawFallbackSlice(nineSlice.TopSprite, NineSliceFlags.Top);
-                DrawFallbackSlice(nineSlice.TopRightSprite, NineSliceFlags.Top | NineSliceFlags.Right);
-                DrawFallbackSlice(nineSlice.LeftSprite, NineSliceFlags.Left);
-                DrawFallbackSlice(nineSlice.CenterSprite, NineSliceFlags.Center);
-                DrawFallbackSlice(nineSlice.RightSprite, NineSliceFlags.Right);
-                DrawFallbackSlice(nineSlice.BottomLeftSprite, NineSliceFlags.Left | NineSliceFlags.Bottom);
-                DrawFallbackSlice(nineSlice.BottomSprite, NineSliceFlags.Bottom);
-                DrawFallbackSlice(nineSlice.BottomRightSprite, NineSliceFlags.Right | NineSliceFlags.Bottom);
+                DrawFallbackSlice(nineSlice.TopLeftSprite, NineSliceFlags.Left | NineSliceFlags.Top, colorScale);
+                DrawFallbackSlice(nineSlice.TopSprite, NineSliceFlags.Top, colorScale);
+                DrawFallbackSlice(nineSlice.TopRightSprite, NineSliceFlags.Top | NineSliceFlags.Right, colorScale);
+                DrawFallbackSlice(nineSlice.LeftSprite, NineSliceFlags.Left, colorScale);
+                DrawFallbackSlice(nineSlice.CenterSprite, NineSliceFlags.Center, colorScale);
+                DrawFallbackSlice(nineSlice.RightSprite, NineSliceFlags.Right, colorScale);
+                DrawFallbackSlice(nineSlice.BottomLeftSprite, NineSliceFlags.Left | NineSliceFlags.Bottom, colorScale);
+                DrawFallbackSlice(nineSlice.BottomSprite, NineSliceFlags.Bottom, colorScale);
+                DrawFallbackSlice(nineSlice.BottomRightSprite, NineSliceFlags.Right | NineSliceFlags.Bottom, colorScale);
                 return;
             }
 
@@ -134,28 +135,34 @@ internal sealed partial class DeckDialog
             if (pixelRect.Width <= 0 || pixelRect.Height <= 0) return;
 
             bool animatingNow = isAnimating?.Invoke() == true;
+            int effectivePasses = animatingNow ? 1 : Math.Max(1, passes);
+            float uiScale = Math.Max(1f, widget.Root?.UIScale ?? 1f);
+            int skirt = Math.Max(8, (int)MathF.Ceiling(effectivePasses * 6f * uiScale));
+
             IntVector2 bucketSize;
-            if (stableFullViewport)
+            if (stableFullViewport && animatingNow)
             {
-                // Single fixed RT matching the viewport so scale-in/scale-out animations allocate zero RTs per frame.
+                // Single fixed RT matching the viewport during open/close animations so scale tweens allocate zero RTs per frame.
                 bucketSize = windowSize;
             }
             else
             {
                 // Round RT dimensions up to 128px buckets (clamped to window) so RenderTargetCache hits during resize/drag.
-                int bw = Math.Min(windowSize.X, (pixelRect.Width + 127) & ~127);
-                int bh = Math.Min(windowSize.Y, (pixelRect.Height + 127) & ~127);
-                if (bw < pixelRect.Width) bw = pixelRect.Width;
-                if (bh < pixelRect.Height) bh = pixelRect.Height;
+                int neededW = Math.Min(windowSize.X, pixelRect.Width + skirt);
+                int neededH = Math.Min(windowSize.Y, pixelRect.Height + skirt);
+                int bw = Math.Min(windowSize.X, (neededW + 127) & ~127);
+                int bh = Math.Min(windowSize.Y, (neededH + 127) & ~127);
+                if (bw < neededW) bw = neededW;
+                if (bh < neededH) bh = neededH;
                 bucketSize = new IntVector2(bw, bh);
             }
 
-            // Copy a tiny 8px skirt to the right/bottom (when available) so blur samples never bleed stale RT texels.
+            // Copy a pass/DPI-scaled skirt so multi-pass blur never samples un-cleared stale RT texels.
             IntRect copyRect = new(
                 pixelRect.X,
                 pixelRect.Y,
-                Math.Min(windowSize.X - pixelRect.X, Math.Min(bucketSize.X, pixelRect.Width + 8)),
-                Math.Min(windowSize.Y - pixelRect.Y, Math.Min(bucketSize.Y, pixelRect.Height + 8)));
+                Math.Min(windowSize.X - pixelRect.X, Math.Min(bucketSize.X, pixelRect.Width + skirt)),
+                Math.Min(windowSize.Y - pixelRect.Y, Math.Min(bucketSize.Y, pixelRect.Height + skirt)));
 
             RenderTarget rt = RenderTargetCache.Alloc(bucketSize, depthStencil: false, 1, TextureSampleMode.Linear);
             try
@@ -165,7 +172,6 @@ internal sealed partial class DeckDialog
                 App.Graphics.Shader = rules.BlurShader;
                 App.Graphics.SetVector2(ShaderConstantIDs.TextureSize, rtSize);
                 App.Graphics.SetTexture(ShaderConstantIDs.Mask, nineSlice.CenterSprite.Texture);
-                int effectivePasses = animatingNow ? 1 : Math.Max(1, passes);
                 int totalPasses = effectivePasses * 2;
                 for (int i = 0; i < totalPasses; i++)
                 {
@@ -201,49 +207,6 @@ internal sealed partial class DeckDialog
         dock.NineSlice.Flags = NineSliceFlags.None;
         dock.Children.BorderPadding = new Borders(padding);
         return dock;
-    }
-
-    private void StyleFrostedDock(SimpleBox dock)
-    {
-        toolbar.ApplyFrostedDockSurface(dock.NineSlice);
-        AddFastBlur(dock, passes: 2, isAnimating: () => RootWidget.Animator.HasActiveInfluencers);
-    }
-
-    private void StylePlainFrostedDock(SimpleBox dock)
-    {
-        var edge = new Color(0.84f, 0.95f, 1f, 0.90f);
-        var ns = dock.NineSlice;
-        ns.CopySettingsFrom(SimpleBox.Default.NineSlice);
-        ns.TopLeftSprite.VertexColor = edge;
-        ns.TopSprite.VertexColor = edge;
-        ns.TopRightSprite.VertexColor = edge;
-        ns.LeftSprite.VertexColor = edge;
-        ns.RightSprite.VertexColor = edge;
-        ns.BottomLeftSprite.VertexColor = edge;
-        ns.BottomSprite.VertexColor = edge;
-        ns.BottomRightSprite.VertexColor = edge;
-        ns.CenterSprite.VertexColor = new Color(0.76f, 0.90f, 1f, 0.72f);
-        AddFastBlur(dock, passes: 2, isAnimating: () => RootWidget.Animator.HasActiveInfluencers);
-    }
-
-    private static void StylePlainFrostedButton(Button b)
-    {
-        PaintBox(b.StateNormalNineSlice, Color.Zero, Color.Zero, 0);
-        PaintBox(b.StateHighlightedNineSlice, Hex(24, 58, 94, 155), Hex(66, 136, 198, 175));
-        PaintBox(b.StatePressedNineSlice, Hex(16, 48, 80, 175), Hex(68, 178, 248, 230));
-        PaintBox(b.StateDisabledNineSlice, Color.Zero, Color.Zero, 0);
-        ForEachTextState(b, r =>
-        {
-            r.XmlFormatting = false;
-            r.FontSize = 14;
-            r.HAlignment = HAlignment.Center;
-            r.OversizeMode = OversizeMode.Shrink;
-            r.Padding = new Borders(6, 0, 6, 0);
-        });
-        b.StateNormalTextRenderer.Color = Hex(206, 232, 255);
-        b.StateHighlightedTextRenderer.Color = Color.White;
-        b.StatePressedTextRenderer.Color = Hex(238, 249, 255);
-        b.StateDisabledTextRenderer.Color = TextDimmed;
     }
 
     private static Button CreateSplitterHandle()
@@ -283,14 +246,61 @@ internal sealed partial class DeckDialog
         b.StateDisabledTextRenderer.Color = Hex(146, 178, 206);
     }
 
+    private static void StyleDockedStatusButton(Button b)
+    {
+        ApplyButtonSurface(b, Style.Flat);
+        ForEachTextState(b, r =>
+        {
+            r.XmlFormatting = false;
+            r.FontSize = 14;
+            r.HAlignment = HAlignment.Left;
+            r.OversizeMode = OversizeMode.Ellipses;
+            r.Padding = new Borders(10, 0, 10, 0);
+        });
+        b.StateNormalTextRenderer.Color = Hex(212, 238, 255);
+        b.StateHighlightedTextRenderer.Color = Color.White;
+        b.StateDisabledTextRenderer.Color = Hex(146, 178, 206);
+    }
+
+    private static void StyleDockedActionButton(Button b)
+    {
+        ApplyButtonSurface(b, Style.Normal);
+        ForEachTextState(b, r =>
+        {
+            r.XmlFormatting = false;
+            r.FontSize = 15;
+            r.HAlignment = HAlignment.Center;
+            r.OversizeMode = OversizeMode.Shrink;
+            r.Padding = new Borders(6, 0, 6, 0);
+        });
+    }
+
+    private static void StyleDockedTabButton(Button b, bool active)
+    {
+        PaintBox(b.StateNormalNineSlice, Color.Zero, Color.Zero, 0);
+        PaintBox(b.StateDisabledNineSlice, Color.Zero, Color.Zero, 0);
+        PaintBox(b.StateHighlightedNineSlice, active ? SegActiveHoverFill : SegInactiveHoverFill,
+            active ? SegActiveHoverBorder : SegInactiveHoverBorder);
+        PaintBox(b.StatePressedNineSlice, active ? SegActiveFill : SegInactivePressFill, SegActiveBorder);
+        ForEachTextState(b, r =>
+        {
+            r.XmlFormatting = false;
+            r.FontSize = 14;
+            r.HAlignment = HAlignment.Center;
+            r.OversizeMode = OversizeMode.Shrink;
+            r.Padding = new Borders(6, 0, 6, 0);
+        });
+        b.StateNormalTextRenderer.Color = active ? Hex(238, 248, 255) : Hex(156, 192, 224);
+        b.StateHighlightedTextRenderer.Color = Color.White;
+        b.StatePressedTextRenderer.Color = Hex(238, 249, 255);
+        b.StateDisabledTextRenderer.Color = TextDimmed;
+    }
+
     private void ClearFloatingDocks()
     {
         detailsTabDock.Children.Clear();
         detailsTabDock.SelfActive = false;
-        detailsDefaultsDock.Children.Clear();
-        detailsDefaultsDock.SelfActive = false;
-        detailsDefaultsDock.RenderSettings.LocationOffset = Vector2.Zero;
-        detailsDefaultsDock.RenderSettings.ColorScale = Color.White;
+        details.Rect = new Rect(2, 0, -4, -52);
         details.Children.BorderPadding = new Borders(7);
         activePageHost = null;
         activeTabIndicator = null;
@@ -316,47 +326,46 @@ internal sealed partial class DeckDialog
             activePageHost.RenderSettings.ColorScale = t >= 1f ? Color.White : new Color(1f, 1f, 1f, 0.08f + 0.92f * fadeEase);
         }
 
-        if (detailsDefaultsDock.SelfActive && pageAnimDir > 0)
-            detailsDefaultsDock.RenderSettings.LocationOffset = t >= 1f ? Vector2.Zero : new Vector2(0f, 10f * (1f - ease));
-        else
-            detailsDefaultsDock.RenderSettings.LocationOffset = Vector2.Zero;
-
         if (t >= 1f) pageAnimActive = false;
     }
 
     private void LayoutDetailsDocks(bool force = false)
     {
-        if (!detailsTabDock.SelfActive && !detailsDefaultsDock.SelfActive) return;
-        float sb = details.VerticalScrollBar.IsActive ? details.VerticalScrollBar.Width + 2f : 0f;
-        float rightInset = 10f + sb;
-        if (!force && Math.Abs(rightInset - lastDetailsRightInset) < 0.5f && Math.Abs(detailsSplit - lastDetailsSplit) < 0.0005f) return;
-        lastDetailsRightInset = rightInset;
-        lastDetailsSplit = detailsSplit;
-
-        const float leftInset = 10f;
-        const float bottomBase = 52f + 10f; // Clear rightBottom (52px) + 10px floating gap
-        const float tabHeight = 46f;
-        const float defHeight = 38f;
-        const float stackGap = 6f;
-
-        if (detailsTabDock.SelfActive)
+        if (!detailsTabDock.SelfActive)
         {
-            float detailsSpan = Math.Max(0.18f, 1f - detailsSplit);
-            detailsTabDock.AnchorRect = new Rect(detailsSplit, 1f, detailsSpan, 0f);
-            detailsTabDock.Rect = new Rect(leftInset, -(bottomBase + tabHeight), -(leftInset + rightInset), tabHeight);
+            details.Rect = new Rect(2, 0, -4, -52);
+            details.Children.BorderPadding = new Borders(7);
+            return;
         }
 
-        if (detailsDefaultsDock.SelfActive)
+        bool detailsFloating = deck.DetailsBarFloating;
+        float sb = detailsFloating && details.VerticalScrollBar.IsActive ? details.VerticalScrollBar.Width + 2f : 0f;
+        float rightInset = detailsFloating ? 10f + sb : 2f;
+        if (!force && Math.Abs(rightInset - lastDetailsRightInset) < 0.5f && Math.Abs(effectiveDetailsSplit - lastDetailsSplit) < 0.0005f) return;
+        lastDetailsRightInset = rightInset;
+        lastDetailsSplit = effectiveDetailsSplit;
+
+        float detailsSpan = Math.Max(0.18f, 1f - effectiveDetailsSplit);
+        if (detailsFloating)
         {
-            string label = L10n.T("ui.settings.restoreDefaults");
-            if (!ReferenceEquals(lastDefaultsTextMeasured, label))
-            {
-                lastDefaultsTextMeasured = label;
-                cachedDefaultsW = Math.Clamp(MathF.Ceiling(EstimateTextWidth(label, 14) * 1.08f) + 38f, 108f, 184f);
-            }
-            float defBottom = bottomBase + (detailsTabDock.SelfActive ? tabHeight + stackGap : 0f);
-            detailsDefaultsDock.AnchorRect = new Rect(1f, 1f, 0f, 0f);
-            detailsDefaultsDock.Rect = new Rect(-(rightInset + cachedDefaultsW), -(defBottom + defHeight), cachedDefaultsW, defHeight);
+            details.Rect = new Rect(2, 0, -4, -52);
+            details.Children.BorderPadding = new Borders(7, 7, 7, 63f);
+
+            const float leftInset = 10f;
+            const float bottomBase = 52f + 10f; // Clear rightBottom (52px) + 10px floating gap
+            const float tabHeight = 46f;
+            detailsTabDock.AnchorRect = new Rect(effectiveDetailsSplit, 1f, detailsSpan, 0f);
+            detailsTabDock.Rect = new Rect(leftInset, -(bottomBase + tabHeight), -(leftInset + rightInset), tabHeight);
+        }
+        else
+        {
+            // Docked mode: constant 100%-width 40px tab strip between details ScrollBox and rightBottom — zero shift on tab switch.
+            const float stripBottom = 54f;
+            const float stripHeight = 40f;
+            details.Rect = new Rect(2, 0, -4, -(stripBottom + stripHeight + 2f));
+            details.Children.BorderPadding = new Borders(7);
+            detailsTabDock.AnchorRect = new Rect(effectiveDetailsSplit, 1f, detailsSpan, 0f);
+            detailsTabDock.Rect = new Rect(2f, -(stripBottom + stripHeight), -4f, stripHeight);
         }
     }
 
@@ -377,11 +386,20 @@ internal sealed partial class DeckDialog
     private static readonly Color HeaderHoverFill = Hex(26, 58, 94, 248);
     private static readonly Color HeaderPressFill = Hex(12, 29, 48, 248);
     private static readonly Color HeaderHoverBorder = Hex(62, 142, 210, 235);
-    private static readonly Color HeaderAccent = Hex(0, 188, 255);
-    private static readonly Color HeaderAccentHover = Hex(84, 228, 255);
     private static readonly Color HeaderTitleColor = Hex(138, 216, 255);
     private static readonly Color HeaderTitleHover = Hex(212, 244, 255);
     private static readonly Color HeaderCountColor = Hex(118, 156, 190);
+
+    private static readonly Color DotEnabledColor = Hex(76, 214, 146);
+    private static readonly Color DotDisabledColor = Hex(132, 162, 190);
+    private static readonly Color DotModifiedColor = Hex(96, 196, 255);
+
+    private static readonly Color BannerInfoFill = Hex(14, 38, 64, 240);
+    private static readonly Color BannerInfoBorder = Hex(48, 128, 196, 235);
+    private static readonly Color BannerInfoText = Hex(212, 238, 255);
+    private static readonly Color BannerSuccessFill = Hex(14, 46, 36, 240);
+    private static readonly Color BannerSuccessBorder = Hex(46, 168, 118, 235);
+    private static readonly Color BannerSuccessText = Hex(182, 245, 214);
 
     private static readonly Color TextPrimary = Hex(224, 238, 252);
     private static readonly Color TextMuted = Hex(128, 158, 188);
@@ -418,41 +436,18 @@ internal sealed partial class DeckDialog
     private static readonly Color AmberBorder = Hex(196, 128, 32, 215);
     private static readonly Color AmberText = Hex(245, 184, 78);
 
-    private static string ValueText(OptionSpec spec, string value) => spec.Kind switch
+    internal static string FormatOptionDisplayValue(OptionSpec spec, string value) => ValueText(spec, value);
+
+    private static string ValueText(OptionSpec spec, string value, Mod? mod = null) => spec.Kind switch
     {
         "bool" => value == "true" ? L10n.T("ui.settings.valueOn") : L10n.T("ui.settings.valueOff"),
-        "choice" => value.Length == 0 ? L10n.T("ui.settings.emptyValue") : spec.ChoiceLabel(value),
+        "choice" => value.Length == 0 ? L10n.T("ui.settings.emptyValue") : OptionChoiceLabel(mod, spec, value),
         "number" => value + spec.Unit,
         _ => value.Length == 0 ? L10n.T("ui.settings.emptyValue") : value
     };
 
-    private static bool TryParseInlineNumber(OptionSpec spec, string raw, out string normalized)
-    {
-        normalized = "";
-        string text = raw.Trim();
-        if (spec.Unit.Length > 0 && text.EndsWith(spec.Unit, StringComparison.Ordinal))
-            text = text[..^spec.Unit.Length].Trim();
-        if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal parsed))
-            return false;
-        decimal clamped = Math.Clamp(parsed, spec.Min, spec.Max);
-        decimal steps = Math.Round((clamped - spec.Min) / spec.Step, MidpointRounding.AwayFromZero);
-        decimal snapped = spec.Min + steps * spec.Step;
-        while (snapped > spec.Max && steps > 0)
-        {
-            steps--;
-            snapped = spec.Min + steps * spec.Step;
-        }
-        if (snapped < spec.Min) snapped = spec.Min;
-        try
-        {
-            normalized = Options.Validate(spec, Options.Format(snapped));
-            return true;
-        }
-        catch (InvalidDataException)
-        {
-            return false;
-        }
-    }
+    private static bool TryParseInlineNumber(OptionSpec spec, string raw, out string normalized) =>
+        Options.TryParseOptionNumber(spec, raw, snapToBounds: true, out normalized);
 
     private static void ClearBorderBleed(WidgetNineSlice ns)
     {
@@ -484,31 +479,6 @@ internal sealed partial class DeckDialog
         }
         ns.Bleed = Borders.Zero;
         ns.ProvidedRectPadding = Borders.Zero;
-    }
-
-    private static void PaintHeaderState(WidgetNineSlice ns, Color fill, Color accent, Color? outline = null)
-    {
-        ns.CenterSprite.CopyFrom(Solid(fill));
-        ns.CenterSprite.Bleed = Borders.Zero;
-        ns.Bleed = Borders.Zero;
-        ns.ProvidedRectPadding = Borders.Zero;
-        if (outline is { } border)
-        {
-            ns.CopyBordersFrom(Solid(border));
-            ns.LeftSprite.CopyFrom(Solid(accent));
-            ns.TopLeftSprite.CopyFrom(Solid(accent));
-            ns.BottomLeftSprite.CopyFrom(Solid(accent));
-            ClearBorderBleed(ns);
-            ns.Borders = new Borders(3f, 1f, 1f, 1f);
-            ns.Flags = NineSliceFlags.All;
-        }
-        else
-        {
-            ns.LeftSprite.CopyFrom(Solid(accent));
-            ns.LeftSprite.Bleed = Borders.Zero;
-            ns.Borders = new Borders(3f, 0f, 0f, 0f);
-            ns.Flags = NineSliceFlags.Left | NineSliceFlags.Center;
-        }
     }
 
     private static void PaintRecessedButton(Button b, Color textColor, Color disabledText, HAlignment align = HAlignment.Center, int fontSize = 14)
@@ -606,7 +576,7 @@ internal sealed partial class DeckDialog
             foreach (var (condKey, allowed) in set)
             {
                 if (!byKey.TryGetValue(condKey, out var target)) continue;
-                string expected = string.Join(orSep, allowed.Select(v => ValueText(target, v)));
+                string expected = string.Join(orSep, allowed.Select(v => ValueText(target, v, m)));
                 parts.Add(L10n.T("ui.settings.whenCondition", OptionLabel(m, target), expected));
             }
             if (parts.Count > 0) clauses.Add(string.Join(andSep, parts));
@@ -732,6 +702,52 @@ internal sealed partial class DeckDialog
         LayoutBox BuildConfigHost()
         {
             var host = MakeColumnBox(verticalGap: 3f);
+
+            var configTopRow = Row(28);
+            string defaultsLabel = L10n.T("ui.settings.restoreDefaults");
+            float defW = Math.Clamp(MathF.Ceiling(EstimateTextWidth(defaultsLabel, 14) * 1.08f) + 22f, 82f, 156f);
+            if (!hasIntro)
+            {
+                configHeading = TextLine("", 16, 1);
+                configHeading.AnchorRect = new Rect(0f, 0f, 1f, 1f);
+                configHeading.Rect = new Rect(0f, 0f, -(defW + 8f), 0f);
+                configTopRow.AddChild(configHeading);
+            }
+            defaults = MakeButton(defaultsLabel, Style.Flat);
+            defaults.Height = 26f;
+            ForEachTextState(defaults, r =>
+            {
+                r.FontSize = 14;
+                r.HAlignment = HAlignment.Center;
+                r.OversizeMode = OversizeMode.Shrink;
+                r.Padding = new Borders(6, 0, 6, 0);
+            });
+            defaults.AnchorRect = new Rect(1f, 0.5f, 0f, 0f);
+            defaults.Rect = new Rect(-defW, -13f, defW, 26f);
+            defaults.Clicked += (_, _) => Guard(() =>
+            {
+                if (!m.On) return;
+                bool wasEdited = m.Edited;
+                bool changedAny = false;
+                for (int i = 0; i < m.Specs.Length; i++)
+                {
+                    var spec = m.Specs[i];
+                    if (m.Values[spec.Key] != spec.Default)
+                    {
+                        m.Set(spec, spec.Default);
+                        changedAny = true;
+                    }
+                }
+                if (!changedAny) return;
+                bool detailsStyleChanged = m.Id == Entry.Id && appliedDetailsFloating != deck.DetailsBarFloating;
+                if (m.Id == Entry.Id) ApplyBarStyle(redrawDetails: detailsStyleChanged);
+                if (!detailsStyleChanged) syncConfigStates?.Invoke(null);
+                if (wasEdited != m.Edited || m.Id == Entry.Id) DrawList();
+                UpdateStatus();
+            });
+            configTopRow.AddChild(defaults);
+            host.AddChild(configTopRow);
+
             var enableHint = MakeParagraph(L10n.T("ui.settings.enableToEdit"), 14);
             enableHint.SelfActive = !m.On;
             detailsEnableHintLabel = enableHint;
@@ -809,13 +825,13 @@ internal sealed partial class DeckDialog
                 int lastVisibleCount = -1;
                 if (groupName.Length > 0)
                 {
-                    // Silently collapsible header: highlights cleanly on hover with zero icons, arrows, or tooltip hints.
+                    // Silently collapsible header: clean flat surface with hover highlight, zero colored left stripe or arrows.
                     var headerBtn = new Button();
                     headerBtn.Height = 32f;
-                    PaintHeaderState(headerBtn.StateNormalNineSlice, HeaderFill, HeaderAccent);
-                    PaintHeaderState(headerBtn.StateHighlightedNineSlice, HeaderHoverFill, HeaderAccentHover, HeaderHoverBorder);
-                    PaintHeaderState(headerBtn.StatePressedNineSlice, HeaderPressFill, HeaderAccent, CardBorder);
-                    PaintHeaderState(headerBtn.StateDisabledNineSlice, HeaderFill, HeaderAccent);
+                    PaintBox(headerBtn.StateNormalNineSlice, HeaderFill, Color.Zero, 0);
+                    PaintBox(headerBtn.StateHighlightedNineSlice, HeaderHoverFill, HeaderHoverBorder, 1f);
+                    PaintBox(headerBtn.StatePressedNineSlice, HeaderPressFill, CardBorder, 1f);
+                    PaintBox(headerBtn.StateDisabledNineSlice, HeaderFill, Color.Zero, 0);
                     ForEachTextState(headerBtn, r =>
                     {
                         r.XmlFormatting = false;
@@ -904,9 +920,6 @@ internal sealed partial class DeckDialog
             ResetInlineFocus();
             ClearSliderFocus();
             pageHost.Children.Clear();
-            detailsDefaultsDock.SelfActive = configPage;
-            float clearance = 7f + (detailsTabDock.SelfActive ? 56f : 0f) + (configPage ? 46f : 0f);
-            details.Children.BorderPadding = new Borders(7, 7, 7, clearance);
             LayoutDetailsDocks(force: true);
 
             if (!configPage)
@@ -928,13 +941,23 @@ internal sealed partial class DeckDialog
             pageHost.AddChild(cachedConfigHost);
         }
 
+        bool detailsFloating = deck.DetailsBarFloating;
+
         void SwitchTab(bool toConfig)
         {
             if (m.ConfigExpanded == toConfig && m.IntroExpanded == !toConfig) return;
             m.ConfigExpanded = toConfig;
             m.IntroExpanded = !toConfig;
-            if (introTab != null) toolbar.SetSquircleTabActive(introTab, !toConfig);
-            if (configTab != null) toolbar.SetSquircleTabActive(configTab, toConfig);
+            if (detailsFloating)
+            {
+                if (introTab != null) toolbar.SetSquircleTabActive(introTab, !toConfig);
+                if (configTab != null) toolbar.SetSquircleTabActive(configTab, toConfig);
+            }
+            else
+            {
+                if (introTab != null) StyleDockedTabButton(introTab, !toConfig);
+                if (configTab != null) StyleDockedTabButton(configTab, toConfig);
+            }
             if (activeTabIndicator != null)
             {
                 float halfW = Math.Max(40f, activeTabIndicator.ScreenRect.Width + 4f);
@@ -949,66 +972,36 @@ internal sealed partial class DeckDialog
             pageAnimStartTick = Stopwatch.GetTimestamp();
             pageAnimActive = true;
             TickPageTransition();
+            SaveUiStateNow();
         }
 
         if (hasIntro)
         {
             var indicator = new StaticWidget { SelfInputActive = false };
-            toolbar.ApplySquircleTabIndicator(indicator.NineSlice);
+            if (detailsFloating) toolbar.ApplySquircleTabIndicator(indicator.NineSlice);
+            else PaintBox(indicator.NineSlice, SegActiveFill, SegActiveBorder);
             indicator.AnchorRect = new Rect(showConfig ? 0.5f : 0f, 0f, 0.5f, 1f);
-            indicator.Rect = new Rect(2f, 2f, -4f, -4f);
+            indicator.Rect = detailsFloating ? new Rect(2f, 2f, -4f, -4f) : new Rect(1f, 1f, -2f, -2f);
             detailsTabDock.AddChild(indicator);
             activeTabIndicator = indicator;
 
             introTab = new Button { Text = L10n.T("ui.settings.introTitle") };
-            toolbar.ApplySquircleTabButton(introTab, !showConfig);
+            if (detailsFloating) toolbar.ApplySquircleTabButton(introTab, !showConfig);
+            else StyleDockedTabButton(introTab, !showConfig);
             introTab.AnchorRect = new Rect(0, 0, 0.5f, 1);
-            introTab.Rect = new Rect(2, 2, -4, -4);
+            introTab.Rect = detailsFloating ? new Rect(2, 2, -4, -4) : new Rect(1, 1, -2, -2);
             introTab.Clicked += (_, _) => Guard(() => SwitchTab(false));
             detailsTabDock.AddChild(introTab);
 
             configTab = new Button();
-            toolbar.ApplySquircleTabButton(configTab, showConfig);
+            if (detailsFloating) toolbar.ApplySquircleTabButton(configTab, showConfig);
+            else StyleDockedTabButton(configTab, showConfig);
             configTab.AnchorRect = new Rect(0.5f, 0, 0.5f, 1);
-            configTab.Rect = new Rect(2, 2, -4, -4);
+            configTab.Rect = detailsFloating ? new Rect(2, 2, -4, -4) : new Rect(1, 1, -2, -2);
             configTab.Clicked += (_, _) => Guard(() => SwitchTab(true));
             detailsTabDock.AddChild(configTab);
             detailsTabDock.SelfActive = true;
         }
-        else
-        {
-            var headerRow = Row(26);
-            configHeading = TextLine("", 16, 1);
-            configHeading.AnchorRect = new Rect(0, 0, 1, 1);
-            configHeading.Rect = Rect.Zero;
-            headerRow.AddChild(configHeading);
-            details.AddChild(headerRow);
-        }
-
-        defaults = new Button { Text = L10n.T("ui.settings.restoreDefaults") };
-        StylePlainFrostedButton(defaults);
-        defaults.AnchorRect = new Rect(0, 0, 1, 1);
-        defaults.Rect = new Rect(2, 2, -4, -4);
-        defaults.Clicked += (_, _) => Guard(() =>
-        {
-            if (!m.On) return;
-            bool wasEdited = m.Edited;
-            bool changedAny = false;
-            for (int i = 0; i < m.Specs.Length; i++)
-            {
-                var spec = m.Specs[i];
-                if (m.Values[spec.Key] != spec.Default)
-                {
-                    m.Set(spec, spec.Default);
-                    changedAny = true;
-                }
-            }
-            if (!changedAny) return;
-            syncConfigStates?.Invoke(null);
-            if (wasEdited != m.Edited || m.Id == Entry.Id) DrawList();
-            UpdateStatus();
-        });
-        detailsDefaultsDock.AddChild(defaults);
 
         RenderPage(showConfig);
         details.AddChild(pageHost);
@@ -1018,17 +1011,25 @@ internal sealed partial class DeckDialog
     {
         if (text.IndexOf('<') < 0 && text.IndexOf('&') < 0) return false;
         if (XmlValidCache.TryGetValue(text, out bool valid)) return valid;
+        bool result;
         try
         {
             using var reader = XmlReader.Create(new StringReader(text), FragmentXmlSettings);
             while (reader.Read()) { }
-            return XmlValidCache[text] = true;
+            result = true;
         }
         catch (XmlException)
         {
-            return XmlValidCache[text] = false;
+            result = false;
         }
+        if (XmlValidCache.Count >= MaxXmlValidCacheEntries) XmlValidCache.Clear();
+        return XmlValidCache[text] = result;
     }
+
+    internal static float ComputeIntroLogoHeight(Vector2 desiredSize, float availableWidth) =>
+        desiredSize.X > 0f && availableWidth > 0f
+            ? Math.Min(240f, desiredSize.Y * Math.Min(1f, availableWidth / desiredSize.X))
+            : Math.Min(240f, desiredSize.Y);
 
     private void DrawIntro(Mod m, string text, Action<Widget> addChild)
     {
@@ -1037,11 +1038,12 @@ internal sealed partial class DeckDialog
             var image = new Image(texture);
             image.Sprite.ScaleMode = SpriteScaleMode.ShrinkFitMaintainAspect;
             var size = image.Sprite.DesiredSize;
-            image.Height = Math.Min(240, size.Y);
+            float initialW = details.ScreenRect.Width > 80f ? details.ScreenRect.Width - 28f : 360f;
+            image.Height = ComputeIntroLogoHeight(size, initialW);
             image.ScreenRectSizeChanged += (_, _) =>
             {
                 if (size.X <= 0 || image.ScreenRect.Width <= 0) return;
-                float height = Math.Min(240, size.Y * Math.Min(1, image.ScreenRect.Width / size.X));
+                float height = ComputeIntroLogoHeight(size, image.ScreenRect.Width);
                 if (Math.Abs(image.Height - height) > .5f) image.Height = height;
             };
             addChild(image);
@@ -1073,12 +1075,22 @@ internal sealed partial class DeckDialog
     {
         bool dirty = m.Edited;
         m.Set(spec, nextValue);
+        if (m.Id == Entry.Id && spec.Key == Deck.BarStyleKey)
+        {
+            bool detailsStyleChanged = appliedDetailsFloating != deck.DetailsBarFloating;
+            ApplyBarStyle(redrawDetails: detailsStyleChanged);
+            if (!detailsStyleChanged) syncStates(spec.Key);
+            if (dirty != m.Edited) DrawList();
+            UpdateStatus();
+            return;
+        }
         syncStates(spec.Key);
         if (dirty != m.Edited || (m.Id == Entry.Id && spec.Key == "compact")) DrawList();
         UpdateStatus();
     }
 
-    private (TextEditField Field, Action<bool, string, string> Update) BuildInlineInput(Mod m, OptionSpec spec, Action<string?> syncStates, HAlignment align)
+    private (TextEditField Field, Action<bool, string, string> Update) BuildInlineInput(
+        Mod m, OptionSpec spec, Dictionary<string, OptionSpec> byKey, Action<string?> syncStates, HAlignment align)
     {
         bool isNumber = spec.Kind == "number";
         var field = new TextEditField(TextEditField.Style.SingleLine)
@@ -1158,7 +1170,7 @@ internal sealed partial class DeckDialog
 
         void Commit()
         {
-            if (!m.On || selected != m || !Options.IsOptionActive(spec, m.Values)) return;
+            if (!m.On || selected != m || !Options.IsOptionEffectivelyActive(spec, byKey, m.Values)) return;
             string raw = field.Text;
             if (isNumber)
             {
@@ -1217,10 +1229,47 @@ internal sealed partial class DeckDialog
                 field.FocusController.RelinquishFocus();
             }
             if (!editing) ShowDisplay();
-            Hint(field, L10n.T("ui.settings.currentValueTooltip", ValueText(spec, current), tip));
+            Hint(field, tip);
         }
 
         return (field, UpdateInline);
+    }
+
+    private static void AttachLabelClickForward(Label label, Action onClick, Func<bool>? canHighlight = null)
+    {
+        var state = new WidgetInputStateController();
+        var click = new WidgetClickController(state);
+        label.Components.Add(state);
+        label.Components.Add(click);
+        Color? savedNormal = null;
+        state.InputStateChanged += (_, e) =>
+        {
+            if (e.NewValue == InputState.Highlighted && (canHighlight == null || canHighlight()))
+            {
+                savedNormal ??= label.TextRenderer.Color;
+                label.TextRenderer.Color = Color.White;
+            }
+            else if (savedNormal is { } restore)
+            {
+                savedNormal = null;
+                label.TextRenderer.Color = restore;
+            }
+        };
+        click.Clicked += (_, _) => onClick();
+    }
+
+    private static string BuildOptionTooltip(Mod m, OptionSpec spec, string current, bool active, string rangeTip, string conditionText)
+    {
+        var parts = new List<string>(4);
+        if (!string.Equals(current, spec.Default, StringComparison.Ordinal))
+            parts.Add(L10n.T("ui.settings.defaultValue", ValueText(spec, spec.Default, m)));
+        string original = m.Original[spec.Key];
+        if (!string.Equals(current, original, StringComparison.Ordinal) &&
+            !string.Equals(original, spec.Default, StringComparison.Ordinal))
+            parts.Add(L10n.T("ui.settings.originalValue", ValueText(spec, original, m)));
+        if (rangeTip.Length > 0) parts.Add(rangeTip);
+        if (!active && conditionText.Length > 0) parts.Add(conditionText);
+        return string.Join("\n", parts);
     }
 
     private (LayoutBox Item, Func<bool> Update) DrawOption(Mod m, OptionSpec spec, Dictionary<string, OptionSpec> byKey, Action<string?> syncStates)
@@ -1231,10 +1280,8 @@ internal sealed partial class DeckDialog
         string optionLabel = OptionLabel(m, spec);
         bool requiresRestart = m.RequiresRestart(spec);
         string rangeTip = spec.Kind == "number"
-            ? "\n" + L10n.T("ui.settings.numberRange", Options.Format(spec.Min), spec.Unit, Options.Format(spec.Max), Options.Format(spec.Step))
+            ? L10n.T("ui.settings.numberRange", Options.Format(spec.Min), spec.Unit, Options.Format(spec.Max), Options.Format(spec.Step))
             : "";
-        string baseTip = L10n.T("ui.settings.optionTooltip", optionLabel,
-            ValueText(spec, spec.Default), ValueText(spec, m.Original[spec.Key])) + rangeTip;
         string conditionText = FormatWhenText(m, spec, byKey);
 
         bool isBool = spec.Kind == "bool";
@@ -1255,21 +1302,20 @@ internal sealed partial class DeckDialog
             float each = 0;
             for (int i = 0; i < spec.Choices.Length; i++)
             {
-                float w = MathF.Ceiling(EstimateTextWidth(spec.ChoiceLabel(spec.Choices[i]), 14)) + 18;
+                float w = MathF.Ceiling(EstimateTextWidth(OptionChoiceLabel(m, spec, spec.Choices[i]), 14)) + 18;
                 if (w > each) each = w;
             }
             segWidthEstimate = each * spec.Choices.Length + 8;
-            inlineSegmented = segWidthEstimate <= Math.Min(232f, paneW - titleW) && segWidthEstimate <= paneW * 0.62f;
+            // Only 2-choice short segmented controls stay inline; 3-4 choices always wrap full-width to prevent narrow-pane overlap.
+            inlineSegmented = spec.Choices.Length == 2 &&
+                segWidthEstimate <= Math.Min(184f, paneW - titleW) &&
+                segWidthEstimate <= paneW * 0.48f;
         }
 
         var titleRow = Row(isBool ? 32 : hasSlider || (isSegmented && !inlineSegmented) ? 24 : 30);
         optionRows.Add(spec.Key, titleRow);
 
-        var label = TextLine(optionLabel, 15);
-        label.TextRenderer.Color = TextPrimary;
-        label.TextRenderer.OversizeMode = OversizeMode.Ellipses;
-        titleRow.AddChild(label);
-
+        Label? label = null;
         ToggleButton? toggleSwitch = null;
         Button? editBtn = null;
         Action<bool, string, string>? updateInlineInput = null;
@@ -1278,12 +1324,32 @@ internal sealed partial class DeckDialog
 
         if (isBool)
         {
-            label.AnchorRect = new Rect(0, 0, 1, 1);
-            label.Rect = new Rect(0, 0, -40, 0);
-
-            toggleSwitch = new ToggleButton(ToggleButton.Style.Check) { IsSelected = m.Values[spec.Key] == "true" };
-            toggleSwitch.AnchorRect = new Rect(1, 0.5f, 0, 0);
-            toggleSwitch.Rect = new Rect(-32, -16, 32, 32);
+            toggleSwitch = new ToggleButton(ToggleButton.Style.Check)
+            {
+                Text = optionLabel,
+                IsSelected = m.Values[spec.Key] == "true"
+            };
+            toggleSwitch.AnchorRect = new Rect(0, 0, 1, 1);
+            toggleSwitch.Rect = Rect.Zero;
+            toggleSwitch.ToggleRectController.InnerRectMode = InnerRectMode.Right;
+            toggleSwitch.ToggleRectController.InnerRectSize = new Vector2(24, 24);
+            toggleSwitch.ToggleRectController.BorderPadding = new Borders(0, 4, 2, 4);
+            PaintBox(toggleSwitch.StateNormalNineSlice, Color.Zero, Color.Zero, 0);
+            PaintBox(toggleSwitch.StateHighlightedNineSlice, SegInactiveHoverFill, Color.Zero, 0);
+            PaintBox(toggleSwitch.StatePressedNineSlice, SegInactivePressFill, Color.Zero, 0);
+            PaintBox(toggleSwitch.StateDisabledNineSlice, Color.Zero, Color.Zero, 0);
+            ForEachTextState(toggleSwitch, r =>
+            {
+                r.XmlFormatting = false;
+                r.FontSize = 15;
+                r.HAlignment = HAlignment.Left;
+                r.VAlignment = VAlignment.Center;
+                r.OversizeMode = OversizeMode.Ellipses;
+                r.Padding = new Borders(0, 0, 8, 0);
+                r.Color = TextPrimary;
+            });
+            toggleSwitch.StateHighlightedTextRenderer.Color = Color.White;
+            toggleSwitch.StateDisabledTextRenderer.Color = TextDimmed;
             toggleSwitch.SelectionChanged += (_, _) =>
             {
                 bool expected = m.Values[spec.Key] == "true";
@@ -1294,7 +1360,7 @@ internal sealed partial class DeckDialog
                     Run(() => EditOption(m, spec, toggleSwitch));
                     return;
                 }
-                if (!m.On || selected != m || !Options.IsOptionActive(spec, m.Values))
+                if (!m.On || selected != m || !Options.IsOptionEffectivelyActive(spec, byKey, m.Values))
                 {
                     toggleSwitch.IsSelected = expected;
                     return;
@@ -1303,46 +1369,72 @@ internal sealed partial class DeckDialog
             };
             titleRow.AddChild(toggleSwitch);
         }
-        else if (isSegmented && inlineSegmented)
-        {
-            float boxW = Math.Clamp(segWidthEstimate, spec.Choices.Length * 46f, paneW * 0.62f);
-            label.AnchorRect = new Rect(0, 0, 1, 1);
-            label.Rect = new Rect(0, 0, -(boxW + 10), 0);
-
-            (segTrough, segButtons) = BuildSegmentedControl(m, spec, syncStates);
-            segTrough.AnchorRect = new Rect(1, 0.5f, 0, 0);
-            segTrough.Rect = new Rect(-boxW, -15, boxW, 30);
-            titleRow.AddChild(segTrough);
-        }
-        else if (hasSlider || (isSegmented && !inlineSegmented))
-        {
-            label.AnchorRect = new Rect(0, 0, 1, 1);
-            label.Rect = Rect.Zero;
-        }
-        else if (useInlineInput)
-        {
-            label.AnchorRect = new Rect(0, 0, 0.56f, 1);
-            label.Rect = new Rect(0, 0, -8, 0);
-
-            var (field, updater) = BuildInlineInput(m, spec, syncStates, spec.Kind == "number" ? HAlignment.Right : HAlignment.Left);
-            field.AnchorRect = new Rect(0.56f, 0.5f, 0.44f, 0);
-            field.Rect = new Rect(0, -14, 0, 28);
-            titleRow.AddChild(field);
-            updateInlineInput = updater;
-        }
         else
         {
-            label.AnchorRect = new Rect(0, 0, 0.56f, 1);
-            label.Rect = new Rect(0, 0, -8, 0);
+            label = TextLine(optionLabel, 15);
+            label.TextRenderer.Color = TextPrimary;
+            label.TextRenderer.OversizeMode = OversizeMode.Ellipses;
+            titleRow.AddChild(label);
 
-            editBtn = new Button();
-            editBtn.AnchorRect = new Rect(0.56f, 0.5f, 0.44f, 0);
-            editBtn.Rect = new Rect(0, -14, 0, 28);
-            var textAlign = spec.Kind == "number" ? HAlignment.Right : HAlignment.Left;
-            var textColor = spec.Kind == "number" ? TextValue : isSingleChoice ? TextDimmed : TextPrimary;
-            PaintRecessedButton(editBtn, textColor, TextDimmed, textAlign, 14);
-            editBtn.Clicked += (_, _) => Run(() => EditOption(m, spec, editBtn));
-            titleRow.AddChild(editBtn);
+            if (isSegmented && inlineSegmented)
+            {
+                float desiredBoxW = Math.Clamp(segWidthEstimate, spec.Choices.Length * 46f, 184f);
+                (segTrough, segButtons) = BuildSegmentedControl(m, spec, byKey, syncStates);
+                void LayoutInlineSeg()
+                {
+                    float rowW = titleRow.ScreenRect.Width > 80f ? titleRow.ScreenRect.Width : paneW;
+                    float boxW = Math.Min(desiredBoxW, Math.Max(92f, rowW * 0.48f));
+                    label.AnchorRect = new Rect(0, 0, 1, 1);
+                    label.Rect = new Rect(0, 0, -(boxW + 10f), 0);
+                    segTrough.AnchorRect = new Rect(1, 0.5f, 0, 0);
+                    segTrough.Rect = new Rect(-boxW, -15, boxW, 30);
+                }
+                LayoutInlineSeg();
+                titleRow.ScreenRectSizeChanged += (_, _) => LayoutInlineSeg();
+                titleRow.AddChild(segTrough);
+            }
+            else if (hasSlider || (isSegmented && !inlineSegmented))
+            {
+                label.AnchorRect = new Rect(0, 0, 1, 1);
+                label.Rect = Rect.Zero;
+            }
+            else if (useInlineInput)
+            {
+                label.AnchorRect = new Rect(0, 0, 0.56f, 1);
+                label.Rect = new Rect(0, 0, -8, 0);
+
+                var (field, updater) = BuildInlineInput(m, spec, byKey, syncStates, spec.Kind == "number" ? HAlignment.Right : HAlignment.Left);
+                field.AnchorRect = new Rect(0.56f, 0.5f, 0.44f, 0);
+                field.Rect = new Rect(0, -14, 0, 28);
+                titleRow.AddChild(field);
+                updateInlineInput = updater;
+                AttachLabelClickForward(label, () =>
+                {
+                    if (field.IsInputActive) field.FocusController.RequestFocus();
+                }, () => field.IsInputActive);
+            }
+            else
+            {
+                label.AnchorRect = new Rect(0, 0, 0.56f, 1);
+                label.Rect = new Rect(0, 0, -8, 0);
+
+                editBtn = new Button();
+                editBtn.AnchorRect = new Rect(0.56f, 0.5f, 0.44f, 0);
+                editBtn.Rect = new Rect(0, -14, 0, 28);
+                var textAlign = spec.Kind == "number" ? HAlignment.Right : HAlignment.Left;
+                var textColor = spec.Kind == "number" ? TextValue : isSingleChoice ? TextDimmed : TextPrimary;
+                PaintRecessedButton(editBtn, textColor, TextDimmed, textAlign, 14);
+                editBtn.Clicked += (_, _) => Run(() => EditOption(m, spec, editBtn));
+                titleRow.AddChild(editBtn);
+                if (!isSingleChoice)
+                {
+                    var capturedBtn = editBtn;
+                    AttachLabelClickForward(label, () =>
+                    {
+                        if (capturedBtn.IsInputActive) capturedBtn.ClickController.InvokeClicked();
+                    }, () => capturedBtn.IsInputActive);
+                }
+            }
         }
 
         item.AddChild(titleRow);
@@ -1353,12 +1445,20 @@ internal sealed partial class DeckDialog
         {
             descLabel = MakeParagraph(descText, 13);
             descLabel.TextRenderer.Color = m.LocalOnly(spec.Key) ? WidgetRules.Instance.BadTextColor : TextMuted;
+            if (isBool && toggleSwitch != null)
+            {
+                var capturedToggle = toggleSwitch;
+                AttachLabelClickForward(descLabel, () =>
+                {
+                    if (capturedToggle.IsInputActive) capturedToggle.ClickController.InvokeClicked();
+                }, () => capturedToggle.IsInputActive);
+            }
             item.AddChild(descLabel);
         }
 
         if (isSegmented && !inlineSegmented)
         {
-            (segTrough, segButtons) = BuildSegmentedControl(m, spec, syncStates);
+            (segTrough, segButtons) = BuildSegmentedControl(m, spec, byKey, syncStates);
             segTrough.Height = 30;
             item.AddChild(segTrough);
         }
@@ -1366,7 +1466,7 @@ internal sealed partial class DeckDialog
         Action<bool, string, string>? updateSlider = null;
         if (hasSlider && scale != null)
         {
-            var (sliderRow, valuePill, inlineUpdater, updater) = BuildEnergySlider(m, spec, scale, syncStates);
+            var (sliderRow, valuePill, inlineUpdater, updater) = BuildEnergySlider(m, spec, byKey, scale, syncStates);
             editBtn = valuePill;
             updateInlineInput = inlineUpdater;
             updateSlider = updater;
@@ -1378,17 +1478,23 @@ internal sealed partial class DeckDialog
         {
             restartWarnRow = Row(22);
             string warnStr = L10n.T("ui.settings.restartBadge");
-            float badgeW = Math.Clamp(MathF.Ceiling(EstimateTextWidth(warnStr, 12)) + 18, 86, paneW);
+            float desiredBadgeW = Math.Max(86f, MathF.Ceiling(EstimateTextWidth(warnStr, 12)) + 18f);
             var warnPill = new Label();
-            PaintBox(warnPill.NineSlice, WarnBg, WarnBorder);
+            PaintBox(warnPill.NineSlice, AmberBg, AmberBorder);
             warnPill.TextRenderer.XmlFormatting = false;
             warnPill.TextRenderer.FontSize = 12;
             warnPill.TextRenderer.HAlignment = HAlignment.Center;
             warnPill.TextRenderer.VAlignment = VAlignment.Center;
-            warnPill.TextRenderer.Color = WarnText;
+            warnPill.TextRenderer.OversizeMode = OversizeMode.Shrink;
+            warnPill.TextRenderer.Color = AmberText;
             warnPill.Text = warnStr;
             warnPill.AnchorRect = new Rect(0, 0.5f, 0, 0);
-            warnPill.Rect = new Rect(0, -10, badgeW, 20);
+            warnPill.Rect = new Rect(0, -10, Math.Min(desiredBadgeW, paneW), 20);
+            restartWarnRow.ScreenRectSizeChanged += (_, _) =>
+            {
+                if (restartWarnRow.ScreenRect.Width > 40f)
+                    warnPill.Width = Math.Min(desiredBadgeW, restartWarnRow.ScreenRect.Width);
+            };
             restartWarnRow.AddChild(warnPill);
             restartWarnRow.SelfActive = false;
             item.AddChild(restartWarnRow);
@@ -1414,7 +1520,7 @@ internal sealed partial class DeckDialog
 
         bool UpdateState()
         {
-            bool active = Options.IsOptionActive(spec, m.Values);
+            bool active = Options.IsOptionEffectivelyActive(spec, byKey, m.Values);
             bool hidden = !active && spec.WhenMode == "hide";
             bool prevVisible = item.SelfActive;
             bool nextVisible = !hidden;
@@ -1445,14 +1551,15 @@ internal sealed partial class DeckDialog
             if (restartWarnRow != null && (activeChanged || modifiedChanged))
                 restartWarnRow.SelfActive = !hidden && active && modified;
 
-            string tip = !active && conditionText.Length > 0 ? baseTip + "\n" + conditionText : baseTip;
-            if (activeChanged) Hint(label, tip);
+            string tip = BuildOptionTooltip(m, spec, current, active, rangeTip, conditionText);
+            Color titleColor = !active ? TextDimmed :
+                m.LocalOnly(spec.Key) ? WidgetRules.Instance.BadTextColor :
+                modified ? WidgetRules.Instance.GoodTextColor : TextPrimary;
 
-            if (activeChanged || modifiedChanged)
+            if (label != null)
             {
-                label.TextRenderer.Color = !active ? TextDimmed :
-                    m.LocalOnly(spec.Key) ? WidgetRules.Instance.BadTextColor :
-                    modified ? WidgetRules.Instance.GoodTextColor : TextPrimary;
+                if (activeChanged || valueChanged || modifiedChanged) Hint(label, tip);
+                if (activeChanged || modifiedChanged) label.TextRenderer.Color = titleColor;
             }
             if (descLabel != null && activeChanged)
                 descLabel.TextRenderer.Color = active ? descNormal : TextDimmed;
@@ -1465,8 +1572,13 @@ internal sealed partial class DeckDialog
                     bool isOn = current == "true";
                     if (toggleSwitch.IsSelected != isOn) toggleSwitch.IsSelected = isOn;
                 }
-                if (valueChanged || activeChanged)
-                    Hint(toggleSwitch, L10n.T("ui.settings.currentValueTooltip", ValueText(spec, current), tip));
+                if (activeChanged || modifiedChanged)
+                {
+                    toggleSwitch.StateNormalTextRenderer.Color = titleColor;
+                    toggleSwitch.StatePressedTextRenderer.Color = titleColor;
+                }
+                if (valueChanged || activeChanged || modifiedChanged)
+                    Hint(toggleSwitch, tip);
             }
 
             if (segTrough != null && segButtons != null)
@@ -1479,8 +1591,8 @@ internal sealed partial class DeckDialog
                     if (editableChanged) btn.SelfInputActive = editable;
                     if (selectedIdx != lastSelectedSeg && (i == selectedIdx || i == lastSelectedSeg || lastSelectedSeg < 0))
                         PaintSegment(btn, i == selectedIdx);
-                    if (activeChanged)
-                        Hint(btn, L10n.T("ui.settings.currentValueTooltip", spec.ChoiceLabel(spec.Choices[i]), tip));
+                    if (activeChanged || valueChanged || modifiedChanged)
+                        Hint(btn, tip);
                 }
                 lastSelectedSeg = selectedIdx;
             }
@@ -1488,22 +1600,22 @@ internal sealed partial class DeckDialog
             if (editBtn != null)
             {
                 if (editableChanged) editBtn.SelfInputActive = editable && !isSingleChoice;
-                if (valueChanged || activeChanged)
+                if (valueChanged || activeChanged || modifiedChanged)
                 {
-                    string shown = ValueText(spec, current);
+                    string shown = ValueText(spec, current, m);
                     if (valueChanged)
                     {
                         editBtn.Text = isDropdown ? ShortText(shown, 18) + "  ▾" : ShortText(shown, 22);
                         if (spec.Kind == "text")
                             editBtn.StateNormalTextRenderer.Color = current.Length == 0 ? TextMuted : TextPrimary;
                     }
-                    Hint(editBtn, L10n.T("ui.settings.currentValueTooltip", shown, tip));
+                    Hint(editBtn, tip);
                 }
             }
 
-            if (updateInlineInput != null && (editableChanged || valueChanged || activeChanged))
+            if (updateInlineInput != null && (editableChanged || valueChanged || activeChanged || modifiedChanged))
                 updateInlineInput(editable, current, tip);
-            if (updateSlider != null && (editableChanged || valueChanged || activeChanged))
+            if (updateSlider != null && (editableChanged || valueChanged || activeChanged || modifiedChanged))
                 updateSlider(editable, current, tip);
 
             return prevVisible != nextVisible;
@@ -1512,7 +1624,8 @@ internal sealed partial class DeckDialog
         return (item, UpdateState);
     }
 
-    private (SimpleBox Trough, List<Button> Buttons) BuildSegmentedControl(Mod m, OptionSpec spec, Action<string?> syncStates)
+    private (SimpleBox Trough, List<Button> Buttons) BuildSegmentedControl(
+        Mod m, OptionSpec spec, Dictionary<string, OptionSpec> byKey, Action<string?> syncStates)
     {
         var trough = new SimpleBox();
         PaintBox(trough.NineSlice, TroughFill, TroughBorder);
@@ -1535,10 +1648,10 @@ internal sealed partial class DeckDialog
                 r.OversizeMode = OversizeMode.Shrink;
                 r.Padding = pad;
             });
-            btn.Text = spec.ChoiceLabel(choiceValue);
+            btn.Text = OptionChoiceLabel(m, spec, choiceValue);
             btn.Clicked += (_, _) => Guard(() =>
             {
-                if (!m.On || selected != m || !Options.IsOptionActive(spec, m.Values)) return;
+                if (!m.On || selected != m || !Options.IsOptionEffectivelyActive(spec, byKey, m.Values)) return;
                 if (m.Values[spec.Key] == choiceValue) return;
                 ApplyInPlaceChange(m, spec, choiceValue, syncStates);
             });
@@ -1549,7 +1662,7 @@ internal sealed partial class DeckDialog
     }
 
     private (SimpleBox Row, Button? DialogPill, Action<bool, string, string>? InlineUpdate, Action<bool, string, string> SliderUpdate)
-        BuildEnergySlider(Mod m, OptionSpec spec, OptionScale scale, Action<string?> syncStates)
+        BuildEnergySlider(Mod m, OptionSpec spec, Dictionary<string, OptionSpec> byKey, OptionScale scale, Action<string?> syncStates)
     {
         var row = Row(28);
         int initialIndex = scale.Index(m.Values[spec.Key]);
@@ -1577,7 +1690,7 @@ internal sealed partial class DeckDialog
         }
         else
         {
-            var (field, updater) = BuildInlineInput(m, spec, syncStates, HAlignment.Center);
+            var (field, updater) = BuildInlineInput(m, spec, byKey, syncStates, HAlignment.Center);
             field.AnchorRect = new Rect(0.74f, 0.5f, 0.26f, 0);
             field.Rect = new Rect(0, -13, 0, 26);
             row.AddChild(field);
@@ -1585,7 +1698,7 @@ internal sealed partial class DeckDialog
         }
 
         bool syncing = false;
-        bool currentlyEditable = m.On && Options.IsOptionActive(spec, m.Values);
+        bool currentlyEditable = m.On && Options.IsOptionEffectivelyActive(spec, byKey, m.Values);
         string? syncedVal = m.Values[spec.Key];
         string? syncedTip = null;
         void Step(int by)
@@ -1614,14 +1727,15 @@ internal sealed partial class DeckDialog
             if (!string.Equals(syncedTip, tip, StringComparison.Ordinal))
             {
                 syncedTip = tip;
-                Hint(slider, L10n.T("ui.settings.sliderHint") + "\n" + tip);
+                string sliderHint = L10n.T("ui.settings.sliderHint");
+                Hint(slider, tip.Length > 0 ? sliderHint + "\n" + tip : sliderHint);
             }
         }
 
         slider.ValueChanged += (_, _) =>
         {
-            if (syncing || !m.On || selected != m || !Options.IsOptionActive(spec, m.Values)) return;
-            string next = scale.ValueAt((int)slider.Value);
+            if (syncing || !m.On || selected != m || !Options.IsOptionEffectivelyActive(spec, byKey, m.Values)) return;
+            string next = scale.ValueAt((int)MathF.Round(slider.Value));
             if (string.Equals(next, m.Values[spec.Key], StringComparison.Ordinal)) return;
             syncedVal = next;
             ApplyInPlaceChange(m, spec, next, syncStates);

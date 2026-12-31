@@ -4,17 +4,22 @@ namespace ModDeck;
 
 internal static class GameLanguage
 {
+    private static readonly object Gate = new();
     private static bool listening;
     private static string? lastSyncedId;
+    private static string? lastNormalizedId;
 
     internal static void Initialize()
     {
-        if (!listening)
+        lock (Gate)
         {
-            // Publicizer exposes the event's backing field with the same name.
-            typeof(Strings).GetEvent("LanguageLoaded")!
-                .AddEventHandler(null, new EventHandler<EventArgs>((_, _) => Sync()));
-            listening = true;
+            if (!listening)
+            {
+                // Publicizer exposes the event's backing field with the same name.
+                typeof(Strings).GetEvent("LanguageLoaded")!
+                    .AddEventHandler(null, new EventHandler<EventArgs>((_, _) => Sync()));
+                listening = true;
+            }
         }
         Sync();
     }
@@ -22,11 +27,22 @@ internal static class GameLanguage
     internal static void Sync()
     {
         if (!Strings.IsLoaded) return;
-        string id = Strings.CurrentLanguage.ID;
-        if (string.Equals(lastSyncedId, id, StringComparison.Ordinal) &&
-            string.Equals(L10n.RawLanguage, L10n.NormalizeRaw(id), StringComparison.Ordinal))
-            return;
-        lastSyncedId = id;
-        if (L10n.SetLanguage(id)) CatalogCache.Game.Invalidate();
+        string? id = Strings.s_curLang;
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            try { id = Strings.CurrentLanguage.ID; }
+            catch { return; }
+        }
+        bool changed;
+        lock (Gate)
+        {
+            if (string.Equals(lastSyncedId, id, StringComparison.Ordinal) &&
+                string.Equals(L10n.RawLanguage, lastNormalizedId, StringComparison.Ordinal))
+                return;
+            lastSyncedId = id;
+            lastNormalizedId = L10n.NormalizeRaw(id);
+            changed = L10n.SetLanguage(id);
+        }
+        if (changed) CatalogCache.Game.MarkUserDataDirty(UserDataDirtyFlags.Language);
     }
 }

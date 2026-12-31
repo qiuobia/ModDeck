@@ -21,13 +21,12 @@ internal sealed class OptionScale
         {
             // Verify all positions fit in decimal at the precision of the step.
             // Very large ranges keep the direct editor and never allocate a tick array.
-            decimal factor = 1;
-            int places = Math.Max(spec.Min.Scale, Math.Max(spec.Max.Scale, spec.Step.Scale));
-            for (int i = 0; i < places; i++) factor *= 10;
-            decimal span = spec.Max * factor - spec.Min * factor;
-            decimal step = spec.Step * factor;
-            decimal last = (span - span % step) / step;
-            return last <= MaxIndex ? new(spec, (int)last) : null;
+            decimal span = spec.Max - spec.Min;
+            decimal last = decimal.Floor(span / spec.Step);
+            if (last > MaxIndex) return null;
+            int lastInt = (int)last;
+            while (lastInt > 0 && spec.Min + lastInt * spec.Step > spec.Max) lastInt--;
+            return new(spec, lastInt);
         }
         catch (OverflowException) { return null; }
     }
@@ -45,6 +44,7 @@ internal sealed class OptionScale
         return spec.Kind == "choice" ? spec.Choices[index] : Options.Format(spec.Min + index * spec.Step);
     }
 
-    internal static int Position(float x, float width, float thumb, int last) => width <= thumb || last <= 0 ? 0
+    internal static int Position(float x, float width, float thumb, int last) =>
+        !float.IsFinite(x) || !float.IsFinite(width) || !float.IsFinite(thumb) || width <= thumb || last <= 0 ? 0
         : (int)MathF.Round(Math.Clamp((x - thumb / 2) / (width - thumb), 0f, 1f) * last, MidpointRounding.AwayFromZero);
 }

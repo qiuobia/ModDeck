@@ -190,6 +190,136 @@ internal static partial class Test
         Check(twoLayer.TryGetCached(out var refreshedAlias) && refreshedAlias != null && userScans == 1 &&
             refreshedAlias.All.Single().Alias == "缓存复用别名",
             "user-data changes refresh aliases on warm catalog without re-running mod discovery or DLL hashing");
+
+        // 1.3.0: Writing ui-state.json never dirties catalog or user-data
+        UiState.Save(userRoot, new(SidebarOpen: false, SidebarSplit: 0.25f, DetailsSplit: 0.65f, ProfileOrder: "NameAscending"));
+        await Task.Delay(80);
+        Check(twoLayer.TryGetCached(out var afterUiState) && afterUiState != null && userScans == 1,
+            "ui-state.json writes never invalidate the catalog cache");
+
+        // 1.3.0: WatchUserData parent-directory fallback upgrades when ModDeck folder is created later
+        string deferredArea = Directory.CreateDirectory(Path.Combine(scratch, "deferred-userdata-" + Guid.NewGuid().ToString("N"))).FullName;
+        string deferredUserRoot = Path.Combine(deferredArea, "ModDeck");
+        int deferredScans = 0;
+        using var deferredCache = new CatalogCache(
+            () =>
+            {
+                deferredScans++;
+                return Task.FromResult(new Deck(deferredUserRoot, [new Mod(extra.Info, deferredUserRoot, false, true)], []));
+            },
+            () => new());
+        deferredCache.WatchUserData(deferredUserRoot);
+        _ = await deferredCache.GetAsync(CancellationToken.None);
+        Check(deferredScans == 1 && !Directory.Exists(deferredUserRoot),
+            "WatchUserData attaches cleanly even before ModDeck user-data folder exists");
+        Directory.CreateDirectory(deferredUserRoot);
+        Options.WriteMap(Path.Combine(deferredUserRoot, "aliases.json"), new() { [userMod.AliasKey] = "延后创建别名" });
+        bool detectedDeferredAlias = false;
+        for (int i = 0; i < 40; i++)
+        {
+            await Task.Delay(25);
+            if (deferredCache.TryGetCached(out var dCached) && dCached != null &&
+                dCached.All.Single().Alias == "延后创建别名")
+            {
+                detectedDeferredAlias = true;
+                break;
+            }
+        }
+        Check(detectedDeferredAlias && deferredScans == 1,
+            "WatchUserData parent fallback upgrades when ModDeck folder is created and refreshes user data without rescanning mods");
+
+        // Wave 1-A regressions:
+        // 1. Pre-existing userDataDirty (e.g. startup GameLanguage.Sync) is cleared by fresh PreloadAsync
+        //    so first warm TryGetCached does NOT redundantly re-read user data on the UI thread.
+        string preloadUserRoot = Directory.CreateDirectory(Path.Combine(scratch, "preload-dirty-root")).FullName;
+        Options.WriteMap(Path.Combine(preloadUserRoot, "aliases.json"), new() { [userMod.AliasKey] = "预加载基线" });
+        using var preloadCache = new CatalogCache(
+            () => Task.FromResult(new Deck(preloadUserRoot, [new Mod(extra.Info, preloadUserRoot, false, true)], [])),
+            () => new());
+        preloadCache.MarkUserDataDirty(UserDataDirtyFlags.Language);
+        _ = await preloadCache.PreloadAsync();
+        Options.WriteMap(Path.Combine(preloadUserRoot, "aliases.json"), new() { [userMod.AliasKey] = "后写未标脏" });
+        Check(preloadCache.TryGetCached(out var firstWarm) && firstWarm != null &&
+            firstWarm.All.Single().Alias == "预加载基线",
+            "fresh PreloadAsync clears pre-existing dirty bits so first warm open avoids redundant RefreshUserData");
+
+        // 2. History\Presets\Trash writes are ignored by userDataWatcher (no spurious user-data refresh)
+        string histTrash = Directory.CreateDirectory(Path.Combine(userRoot, "History", "Presets", "Trash", "20261222-test")).FullName;
+        File.WriteAllText(Path.Combine(histTrash, "previous.yaml"), "name: \"previous\"\nmods: []\noptions: {}\n");
+        await Task.Delay(80);
+        Check(twoLayer.TryGetCached(out var afterHistTrash) && afterHistTrash != null && userScans == 1,
+            "History\\Presets\\Trash writes never invalidate scanned catalog");
+
+        // 3. userDataWatcher self-heals after watched ModDeck directory is deleted and recreated
+        string healParent = Directory.CreateDirectory(Path.Combine(scratch, "heal-userdata-" + Guid.NewGuid().ToString("N"))).FullName;
+        string healRoot = Directory.CreateDirectory(Path.Combine(healParent, "ModDeck")).FullName;
+        using var healCache = new CatalogCache(
+            () => Task.FromResult(new Deck(healRoot, [new Mod(extra.Info, healRoot, false, true)], [])),
+            () => new());
+        healCache.WatchUserData(healRoot);
+        _ = await healCache.GetAsync(CancellationToken.None);
+        Directory.Delete(healRoot, recursive: true);
+        await Task.Delay(80);
+        Directory.CreateDirectory(healRoot);
+        Options.WriteMap(Path.Combine(healRoot, "aliases.json"), new() { [userMod.AliasKey] = "自愈后别名" });
+        bool healedAlias = false;
+        for (int i = 0; i < 60; i++)
+        {
+            await Task.Delay(25);
+            if (healCache.TryGetCached(out var healed) && healed != null &&
+                healed.All.Single().Alias == "自愈后别名")
+            {
+                healedAlias = true;
+                break;
+            }
+        }
+        Check(healedAlias, "userDataWatcher self-heals after ModDeck directory deletion and recreation");
+
+        // 4. Workshop ship blueprints and non-manifest mod log files do not invalidate mod catalog
+        string wsRoot = Directory.CreateDirectory(Path.Combine(scratch, "ws-filter-" + Guid.NewGuid().ToString("N"), "799600")).FullName;
+        int wsScans = 0;
+        using var wsCache = new CatalogCache(() => { wsScans++; return Task.FromResult(snapshot); }, () => new(enabled));
+        wsCache.Watch([wsRoot], isWorkshopRoot: true);
+        _ = await wsCache.GetAsync(CancellationToken.None);
+        string shipDir = Directory.CreateDirectory(Path.Combine(wsRoot, "999999")).FullName;
+        File.WriteAllText(Path.Combine(shipDir, "cruiser.ship.png"), "not-a-mod");
+        await Task.Delay(120);
+        Check(wsCache.TryGetCached(out _) && wsScans == 1,
+            "Workshop ship blueprints without mod.rules do not invalidate the mod catalog");
+        string realModDir = Directory.CreateDirectory(Path.Combine(wsRoot, "888888")).FullName;
+        File.WriteAllText(Path.Combine(realModDir, "mod.rules"), "ID = test.ws.real\n");
+        using (var wsLimit = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            while (wsScans == 1)
+            {
+                await Task.Delay(25, wsLimit.Token);
+                _ = await wsCache.GetAsync(wsLimit.Token);
+            }
+            // Let any trailing Created+Changed events from writing mod.rules settle before testing .log noise.
+            await Task.Delay(80, wsLimit.Token);
+            _ = await wsCache.GetAsync(wsLimit.Token);
+        }
+        int afterRealMod = wsScans;
+        File.WriteAllText(Path.Combine(realModDir, "runtime.log"), "noise");
+        await Task.Delay(120);
+        Check(wsCache.TryGetCached(out _) && wsScans == afterRealMod,
+            "non-manifest runtime .log files inside a mod folder do not invalidate the catalog");
+
+        // 5. Anti-livelock: continuous mid-scan invalidation converges within bounded retries
+        int stormScans = 0;
+        CatalogCache? stormCache = null;
+        stormCache = new CatalogCache(() =>
+        {
+            stormScans++;
+            stormCache!.Invalidate();
+            return Task.FromResult(snapshot);
+        }, () => new(enabled));
+        using (stormCache)
+        {
+            var stormDeck = await stormCache.GetAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            Check(stormDeck != null && stormScans is >= 2 and <= 5,
+                $"continuous mid-scan invalidation converges without livelock (scans={stormScans})");
+        }
     }
 
     private static void CheckFusionDocking(string project, string scratch, Trust trust)

@@ -1,5 +1,5 @@
 using System.Buffers;
-using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -30,7 +30,8 @@ internal sealed record ModManifest(
     LocalizedText? Name = null,
     LocalizedText? Description = null,
     string? MinModDeckVersion = null,
-    bool RestartRequired = true);
+    bool RestartRequired = true,
+    bool? Sync = null);
 
 internal sealed record RuleOverrideSpec(
     string TargetPath,
@@ -53,7 +54,8 @@ internal sealed record OptionSpec(string Key, string LabelValue, string Descript
     bool RestartRequired = true,
     IReadOnlyDictionary<string, string[]>? When = null,
     string WhenMode = "disable",
-    string InputMode = "auto")
+    string InputMode = "auto",
+    bool? Sync = null)
 {
     public string Label => LocalizedLabel?.Resolve() ?? LabelValue;
     public string Description => LocalizedDescription?.Resolve() ?? DescriptionValue;
@@ -63,6 +65,7 @@ internal sealed record OptionSpec(string Key, string LabelValue, string Descript
         ? label.Resolve() : value;
     internal bool HasRuleActions => (RuleFiles != null && RuleFiles.Count > 0) || (RuleOverrides != null && RuleOverrides.Length > 0);
     internal bool EffectiveRestartRequired => HasRuleActions || RestartRequired;
+    internal bool EffectiveSync(bool modifiesGameplay) => modifiesGameplay && (HasRuleActions || (Sync ?? true));
     internal bool UsesDialogInput => InputMode == "dialog" || (InputMode == "auto" && Kind == "text");
 }
 
@@ -78,37 +81,56 @@ internal static class Options
     private static readonly SearchValues<char> InvalidFileNameChars = SearchValues.Create(Path.GetInvalidFileNameChars());
     private static ReadOnlySpan<byte> PngHeader => [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82];
 
-    private sealed record CachedManifest(long Ticks, long Length, ModManifest Manifest, (string Path, long Ticks, long Length)[] Dependencies);
-    private static readonly ConcurrentDictionary<string, CachedManifest> ManifestCache = new(StringComparer.OrdinalIgnoreCase);
+    private const int MaxManifestBytes = 4 * 1024 * 1024;
+    private const int MaxManifestCacheEntries = 1024;
+    private readonly record struct DependencyEntry(string Path, long Ticks, long Length, bool Existed);
+    private sealed record CachedManifest(ModManifest Manifest, DependencyEntry[] Dependencies);
+    private static readonly BoundedFileCache<CachedManifest> ManifestCache = new(MaxManifestCacheEntries);
 
-    private static bool DependenciesMatch((string Path, long Ticks, long Length)[] deps)
+    private static bool DependenciesMatch(DependencyEntry[] deps)
     {
         for (int i = 0; i < deps.Length; i++)
         {
             var dep = deps[i];
+            if (!dep.Existed)
+            {
+                if (File.Exists(dep.Path)) return false;
+                continue;
+            }
             var info = new FileInfo(dep.Path);
             if (!info.Exists || info.LastWriteTimeUtc.Ticks != dep.Ticks || info.Length != dep.Length) return false;
         }
         return true;
     }
 
-    private static (string Path, long Ticks, long Length)[] CollectDependencies(ModManifest manifest)
+    private static DependencyEntry[] CollectDependencies(ModManifest manifest, string? declaredIconCandidate)
     {
-        List<(string Path, long Ticks, long Length)>? list = null;
-        void Add(string? p)
+        List<DependencyEntry>? list = null;
+        void AddExisting(string? p)
         {
             if (string.IsNullOrEmpty(p)) return;
             var info = new FileInfo(p);
             if (!info.Exists) return;
             list ??= [];
-            list.Add((p, info.LastWriteTimeUtc.Ticks, info.Length));
+            list.Add(new DependencyEntry(p, info.LastWriteTimeUtc.Ticks, info.Length, Existed: true));
         }
-        Add(manifest.Icon);
+        if (!string.IsNullOrEmpty(manifest.Icon))
+        {
+            AddExisting(manifest.Icon);
+        }
+        else if (!string.IsNullOrEmpty(declaredIconCandidate))
+        {
+            var info = new FileInfo(declaredIconCandidate);
+            list ??= [];
+            list.Add(info.Exists
+                ? new DependencyEntry(declaredIconCandidate, info.LastWriteTimeUtc.Ticks, info.Length, Existed: true)
+                : new DependencyEntry(declaredIconCandidate, 0, -1, Existed: false));
+        }
         for (int i = 0; i < manifest.Options.Length; i++)
         {
             var rf = manifest.Options[i].RuleFiles;
             if (rf == null) continue;
-            foreach (var p in rf.Values) Add(p);
+            foreach (var p in rf.Values) AddExisting(p);
         }
         return list == null ? [] : list.ToArray();
     }
@@ -142,15 +164,27 @@ internal static class Options
         {
             var fileInfo = new FileInfo(path);
             if (!fileInfo.Exists) return EmptyManifest;
-            long ticks = fileInfo.LastWriteTimeUtc.Ticks;
             long length = fileInfo.Length;
             if (length == 0) return EmptyManifest;
+            if (length > MaxManifestBytes)
+                throw new InvalidDataException(L10n.T("error.options.read-manifest", L10n.T("error.profile.size-limit")));
             string cacheKey = fileInfo.FullName;
-            if (ManifestCache.TryGetValue(cacheKey, out var cached) &&
-                cached.Ticks == ticks && cached.Length == length && DependenciesMatch(cached.Dependencies))
+            var fastStamp = new FileStamp(fileInfo.LastWriteTimeUtc.Ticks, length);
+            if (ManifestCache.TryGet(cacheKey, fastStamp, static c => DependenciesMatch(c.Dependencies), out var cached))
                 return cached.Manifest;
 
-            byte[] bytes = File.ReadAllBytes(path);
+            long cacheVersion = ManifestCache.Version;
+            byte[] bytes;
+            FileStamp stamp;
+            using (var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            {
+                if (file.Length == 0) return EmptyManifest;
+                if (file.Length > MaxManifestBytes)
+                    throw new InvalidDataException(L10n.T("error.options.read-manifest", L10n.T("error.profile.size-limit")));
+                bytes = new byte[file.Length];
+                file.ReadExactly(bytes);
+                stamp = AtomicFile.ReadStamp(file.SafeFileHandle, bytes.Length);
+            }
             ReadOnlySpan<byte> span = bytes;
             if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF) span = span[3..];
             if (IsAllAsciiWhitespace(span)) return EmptyManifest;
@@ -160,8 +194,14 @@ internal static class Options
                 throw new InvalidDataException(L10n.T("error.options.schema-object"));
             string? minModDeckVersion = null;
             bool manifestRestartRequired = true;
+            bool? manifestSync = null;
+            string? iconCandidate = null;
             if (root.TryGetProperty("icon", out var image) && image.ValueKind == JsonValueKind.String)
-                icon = IconFile(modFolder, image.GetString());
+            {
+                string? rawIcon = image.GetString();
+                icon = IconFile(modFolder, rawIcon);
+                if (icon == null) iconCandidate = ResolveLocalCandidatePath(modFolder, rawIcon, ".png");
+            }
             if (root.TryGetProperty("name", out var nameElement))
                 modName = ParseLocalizedText(nameElement, "name", trim: true).Localized;
             if (root.TryGetProperty("description", out var descElement))
@@ -170,10 +210,12 @@ internal static class Options
                 minModDeckVersion = ParseMinVersion(minVerElement);
             if (root.TryGetProperty("restartRequired", out var restartElement))
                 manifestRestartRequired = ParseRestartRequired(restartElement);
+            if (root.TryGetProperty("sync", out var syncElement))
+                manifestSync = ParseSync(syncElement);
             if (!root.TryGetProperty("options", out var items))
             {
-                var emptyOptionsManifest = new ModManifest([], icon, modName, modDescription, minModDeckVersion, manifestRestartRequired);
-                ManifestCache[cacheKey] = new CachedManifest(ticks, length, emptyOptionsManifest, CollectDependencies(emptyOptionsManifest));
+                var emptyOptionsManifest = new ModManifest([], icon, modName, modDescription, minModDeckVersion, manifestRestartRequired, manifestSync);
+                ManifestCache.Set(cacheKey, stamp, new CachedManifest(emptyOptionsManifest, CollectDependencies(emptyOptionsManifest, iconCandidate)), cacheVersion);
                 return emptyOptionsManifest;
             }
             if (items.ValueKind != JsonValueKind.Array)
@@ -236,6 +278,9 @@ internal static class Options
                     bool optionRestart = item.TryGetProperty("restartRequired", out var optRestartEl)
                         ? ParseRestartRequired(optRestartEl)
                         : manifestRestartRequired;
+                    bool? optionSync = item.TryGetProperty("sync", out var optSyncEl)
+                        ? ParseSync(optSyncEl)
+                        : manifestSync;
                     string whenMode = "disable";
                     if (item.TryGetProperty("whenMode", out var whenModeEl))
                     {
@@ -257,7 +302,7 @@ internal static class Options
 
                     var spec = new OptionSpec(key, labelValue, descValue, kind, initial, choices, min, max, step,
                         groupValue, unitValue, localizedLabel, localizedDesc, localizedGroup, localizedUnit, choiceLabels,
-                        RestartRequired: optionRestart, WhenMode: whenMode, InputMode: inputMode);
+                        RestartRequired: optionRestart, WhenMode: whenMode, InputMode: inputMode, Sync: optionSync);
                     spec = spec with { Default = Validate(spec, initial) };
 
                     Dictionary<string, string>? ruleFiles = null;
@@ -302,9 +347,10 @@ internal static class Options
                         throw new InvalidDataException(L10n.T("error.options.invalid-item", specIndex + 1, e.Message), e);
                     }
                 }
+                ValidateNoWhenCycles(specs);
             }
-            var manifest = new ModManifest(specs.ToArray(), icon, modName, modDescription, minModDeckVersion, manifestRestartRequired);
-            ManifestCache[cacheKey] = new CachedManifest(ticks, length, manifest, CollectDependencies(manifest));
+            var manifest = new ModManifest(specs.ToArray(), icon, modName, modDescription, minModDeckVersion, manifestRestartRequired, manifestSync);
+            ManifestCache.Set(cacheKey, stamp, new CachedManifest(manifest, CollectDependencies(manifest, iconCandidate)), cacheVersion);
             return manifest;
         }
         catch (FileNotFoundException) { return EmptyManifest; }
@@ -405,6 +451,27 @@ internal static class Options
             if (path == null) return null;
             var info = new FileInfo(path);
             return info.Exists && info.Length <= 4L * 1024 * 1024 ? path : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+    }
+
+    private static string? ResolveLocalCandidatePath(string folder, string? relative, string requiredExtension)
+    {
+        if (string.IsNullOrWhiteSpace(relative) || !relative.EndsWith(requiredExtension, StringComparison.OrdinalIgnoreCase))
+            return null;
+        try
+        {
+            string path = Path.GetFullPath(folder);
+            foreach (var part in relative.Split('/', '\\'))
+            {
+                if (part is "" or "." or ".." || part.EndsWith('.') || part != part.Trim() ||
+                    part.Contains(':') || part.AsSpan().IndexOfAny(InvalidFileNameChars) >= 0) return null;
+                path = Path.Combine(path, part);
+                if ((File.Exists(path) || Directory.Exists(path)) &&
+                    (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    return null;
+            }
+            return Directory.Exists(path) ? null : path;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
     }
@@ -540,6 +607,13 @@ internal static class Options
         _ => throw new InvalidDataException(L10n.T("error.options.invalid-restart-required"))
     };
 
+    private static bool ParseSync(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => throw new InvalidDataException(L10n.T("error.options.invalid-sync"))
+    };
+
     private static bool TryParseVersionParts(string? text, out int major, out int minor, out int patch)
     {
         major = minor = patch = 0;
@@ -647,6 +721,37 @@ internal static class Options
         return normalized;
     }
 
+    private static void ValidateNoWhenCycles(List<OptionSpec> specs)
+    {
+        var indexByKey = new Dictionary<string, int>(specs.Count, StringComparer.Ordinal);
+        for (int i = 0; i < specs.Count; i++) indexByKey[specs[i].Key] = i;
+        var state = new byte[specs.Count]; // 0 = unvisited, 1 = visiting, 2 = done
+
+        void Visit(int idx)
+        {
+            state[idx] = 1;
+            var spec = specs[idx];
+            void VisitMap(IReadOnlyDictionary<string, string[]>? when)
+            {
+                if (when == null) return;
+                foreach (string depKey in when.Keys)
+                {
+                    if (!indexByKey.TryGetValue(depKey, out int depIdx)) continue;
+                    if (state[depIdx] == 1)
+                        throw new InvalidDataException(L10n.T("error.options.invalid-item", idx + 1, L10n.T("error.options.when-cycle", spec.Key)));
+                    if (state[depIdx] == 0) Visit(depIdx);
+                }
+            }
+            VisitMap(spec.When);
+            if (spec.RuleOverrides != null)
+                for (int j = 0; j < spec.RuleOverrides.Length; j++) VisitMap(spec.RuleOverrides[j].When);
+            state[idx] = 2;
+        }
+
+        for (int i = 0; i < specs.Count; i++)
+            if (state[i] == 0) Visit(i);
+    }
+
     private static bool? OptionalBool(JsonElement item, string name)
     {
         if (!item.TryGetProperty(name, out var value)) return null;
@@ -666,17 +771,27 @@ internal static class Options
         _ => throw new InvalidDataException(L10n.T("error.options.invalid-when"))
     };
 
-    private static bool IsValidOverrideKey(string key) =>
-        key.Length > 0 && key.All(c => char.IsLetterOrDigit(c) || c is '_' or '-' or '.');
+    internal static bool IsValidOverrideKey(string key)
+    {
+        if (key.Length == 0) return false;
+        bool hasLetterOrUnderscore = false;
+        for (int i = 0; i < key.Length; i++)
+        {
+            char c = key[i];
+            if (char.IsAsciiLetter(c) || c == '_') hasLetterOrUnderscore = true;
+            else if (!char.IsAsciiDigit(c) && c != '.') return false;
+        }
+        return hasLetterOrUnderscore;
+    }
 
     private static bool IsSafeFragment(string text) =>
-        !text.Any(c => char.IsControl(c) || c is '{' or '}' or '[' or ']' or ';' or '"') &&
+        !text.Any(c => char.IsControl(c) || c is '{' or '}' or '[' or ']' or ';' or '"' or '&' or '?' or ':' or ',' or '=') &&
         !text.Contains("//", StringComparison.Ordinal) &&
         !text.Contains("/*", StringComparison.Ordinal);
 
-    private static bool IsSafeScalarLiteral(string text) =>
+    internal static bool IsSafeScalarLiteral(string text) =>
         !string.IsNullOrWhiteSpace(text) &&
-        !text.Any(c => char.IsControl(c) || c is '{' or '}' or '[' or ']' or ';') &&
+        !text.Any(c => char.IsControl(c) || c is '{' or '}' or '[' or ']' or ';' or '&' or '?' or ':' or ',' or '=') &&
         !text.Contains("//", StringComparison.Ordinal) &&
         !text.Contains("/*", StringComparison.Ordinal);
 
@@ -712,35 +827,173 @@ internal static class Options
         return true;
     }
 
+    private static IReadOnlyDictionary<string, string[]> MergeWhenMaps(
+        IReadOnlyDictionary<string, string[]> primary,
+        IReadOnlyDictionary<string, string[]> secondary)
+    {
+        var merged = new Dictionary<string, string[]>(primary.Count + secondary.Count, StringComparer.Ordinal);
+        foreach (var (k, v) in primary) merged[k] = v;
+        foreach (var (k, v) in secondary)
+        {
+            if (merged.TryGetValue(k, out var existing))
+                merged[k] = existing.Where(x => Array.IndexOf(v, x) >= 0).ToArray();
+            else
+                merged[k] = v;
+        }
+        return merged;
+    }
+
     internal static IReadOnlyDictionary<string, string[]>[] EffectiveUiWhenSets(OptionSpec spec)
     {
-        if (spec.When is { Count: > 0 }) return [spec.When];
+        bool hasOptionWhen = spec.When is { Count: > 0 };
         if ((spec.RuleFiles == null || spec.RuleFiles.Count == 0) && spec.RuleOverrides is { Length: > 0 } ovs)
         {
+            bool allOverridesGuarded = true;
             for (int i = 0; i < ovs.Length; i++)
-                if (ovs[i].When is not { Count: > 0 }) return [];
-            var sets = new IReadOnlyDictionary<string, string[]>[ovs.Length];
-            for (int i = 0; i < ovs.Length; i++) sets[i] = ovs[i].When!;
-            return sets;
+                if (ovs[i].When is not { Count: > 0 }) { allOverridesGuarded = false; break; }
+            if (allOverridesGuarded)
+            {
+                var sets = new IReadOnlyDictionary<string, string[]>[ovs.Length];
+                for (int i = 0; i < ovs.Length; i++)
+                    sets[i] = hasOptionWhen ? MergeWhenMaps(spec.When!, ovs[i].When!) : ovs[i].When!;
+                return sets;
+            }
         }
-        return [];
+        return hasOptionWhen ? [spec.When!] : [];
     }
 
     internal static bool IsOptionActive(OptionSpec spec, IReadOnlyDictionary<string, string> values)
     {
-        if (spec.When is { Count: > 0 }) return MatchesWhen(spec.When, values);
+        if (spec.When is { Count: > 0 } && !MatchesWhen(spec.When, values)) return false;
         if ((spec.RuleFiles == null || spec.RuleFiles.Count == 0) && spec.RuleOverrides is { Length: > 0 } ovs)
         {
-            bool anyMatch = false;
             for (int i = 0; i < ovs.Length; i++)
             {
                 var w = ovs[i].When;
-                if (w is not { Count: > 0 }) return true;
-                if (!anyMatch && MatchesWhen(w, values)) anyMatch = true;
+                if (w is not { Count: > 0 } || MatchesWhen(w, values)) return true;
             }
-            return anyMatch;
+            return false;
         }
         return true;
+    }
+
+    internal static bool MatchesWhenTransitive(
+        IReadOnlyDictionary<string, string[]>? when,
+        IReadOnlyDictionary<string, OptionSpec> byKey,
+        IReadOnlyDictionary<string, string> values,
+        HashSet<string>? visiting = null)
+    {
+        if (when == null || when.Count == 0) return true;
+        foreach (var (key, allowed) in when)
+        {
+            if (!values.TryGetValue(key, out string? actual) || Array.IndexOf(allowed, actual) < 0)
+                return false;
+            if (byKey.TryGetValue(key, out var target) &&
+                !IsOptionEffectivelyActive(target, byKey, values, visiting))
+                return false;
+        }
+        return true;
+    }
+
+    internal static bool IsOptionEffectivelyActive(
+        OptionSpec spec,
+        IReadOnlyDictionary<string, OptionSpec> byKey,
+        IReadOnlyDictionary<string, string> values,
+        HashSet<string>? visiting = null)
+    {
+        visiting ??= new HashSet<string>(StringComparer.Ordinal);
+        if (!visiting.Add(spec.Key)) return false;
+        try
+        {
+            if (spec.When is { Count: > 0 } && !MatchesWhenTransitive(spec.When, byKey, values, visiting))
+                return false;
+            if ((spec.RuleFiles == null || spec.RuleFiles.Count == 0) && spec.RuleOverrides is { Length: > 0 } ovs)
+            {
+                for (int i = 0; i < ovs.Length; i++)
+                {
+                    var w = ovs[i].When;
+                    if (w is not { Count: > 0 } || MatchesWhenTransitive(w, byKey, values, visiting))
+                        return true;
+                }
+                return false;
+            }
+            return true;
+        }
+        finally
+        {
+            visiting.Remove(spec.Key);
+        }
+    }
+
+    internal static bool IsOptionEffectivelyActive(
+        OptionSpec spec, OptionSpec[] allSpecs, IReadOnlyDictionary<string, string> values)
+    {
+        if (spec.When is not { Count: > 0 } &&
+            (spec.RuleFiles is { Count: > 0 } || spec.RuleOverrides is not { Length: > 0 }))
+            return true;
+        var byKey = new Dictionary<string, OptionSpec>(allSpecs.Length, StringComparer.Ordinal);
+        for (int i = 0; i < allSpecs.Length; i++) byKey[allSpecs[i].Key] = allSpecs[i];
+        return IsOptionEffectivelyActive(spec, byKey, values);
+    }
+
+    internal static HashSet<string> GetActiveOptionKeys(OptionSpec[] specs, IReadOnlyDictionary<string, string> values)
+    {
+        var active = new HashSet<string>(specs.Length, StringComparer.Ordinal);
+        if (specs.Length == 0) return active;
+        var byKey = new Dictionary<string, OptionSpec>(specs.Length, StringComparer.Ordinal);
+        for (int i = 0; i < specs.Length; i++) byKey[specs[i].Key] = specs[i];
+        var memo = new Dictionary<string, bool>(specs.Length, StringComparer.Ordinal);
+        var visiting = new HashSet<string>(StringComparer.Ordinal);
+
+        bool EvalWhen(IReadOnlyDictionary<string, string[]>? when)
+        {
+            if (when == null || when.Count == 0) return true;
+            foreach (var (key, allowed) in when)
+            {
+                if (!values.TryGetValue(key, out string? actual) || Array.IndexOf(allowed, actual) < 0)
+                    return false;
+                if (byKey.TryGetValue(key, out var target) && !EvalSpec(target))
+                    return false;
+            }
+            return true;
+        }
+
+        bool EvalSpec(OptionSpec spec)
+        {
+            if (memo.TryGetValue(spec.Key, out bool cached)) return cached;
+            if (!visiting.Add(spec.Key)) return false;
+            bool result;
+            try
+            {
+                if (spec.When is { Count: > 0 } && !EvalWhen(spec.When))
+                {
+                    result = false;
+                }
+                else if ((spec.RuleFiles == null || spec.RuleFiles.Count == 0) && spec.RuleOverrides is { Length: > 0 } ovs)
+                {
+                    result = false;
+                    for (int i = 0; i < ovs.Length; i++)
+                    {
+                        var w = ovs[i].When;
+                        if (w is not { Count: > 0 } || EvalWhen(w)) { result = true; break; }
+                    }
+                }
+                else
+                {
+                    result = true;
+                }
+            }
+            finally
+            {
+                visiting.Remove(spec.Key);
+            }
+            memo[spec.Key] = result;
+            return result;
+        }
+
+        for (int i = 0; i < specs.Length; i++)
+            if (EvalSpec(specs[i])) active.Add(specs[i].Key);
+        return active;
     }
 
     internal static string QuoteObjectText(string text)
@@ -756,7 +1009,11 @@ internal static class Options
                 case '\r': sb.Append(@"\r"); break;
                 case '\n': sb.Append(@"\n"); break;
                 case '\t': sb.Append(@"\t"); break;
-                default: sb.Append(c); break;
+                default:
+                    if (char.IsControl(c))
+                        throw new InvalidDataException(L10n.T("error.options.invalid-override-value", "text"));
+                    sb.Append(c);
+                    break;
             }
         }
         sb.Append('"');
@@ -787,6 +1044,64 @@ internal static class Options
             : throw new InvalidDataException(L10n.T("error.options.decimal-required", name));
 
     internal static string Format(decimal number) => number.ToString("0.############################", CultureInfo.InvariantCulture);
+
+    internal static bool TryParseOptionNumber(OptionSpec spec, string raw, bool snapToBounds, out string normalized)
+    {
+        normalized = "";
+        if (spec.Kind != "number" || raw is null) return false;
+        string text = raw.Trim();
+        if (spec.Unit.Length > 0 && text.EndsWith(spec.Unit, StringComparison.Ordinal))
+            text = text[..^spec.Unit.Length].Trim();
+        if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal parsed))
+            return false;
+        if (!snapToBounds)
+        {
+            if (parsed < spec.Min || parsed > spec.Max || spec.Step <= 0 || !OnStep(parsed, spec.Min, spec.Step))
+                return false;
+            normalized = Format(parsed);
+            return true;
+        }
+        decimal clamped = Math.Clamp(parsed, spec.Min, spec.Max);
+        if (spec.Step <= 0) return false;
+        try
+        {
+            if (OnStep(clamped, spec.Min, spec.Step))
+            {
+                normalized = Format(clamped);
+                return true;
+            }
+            decimal snapped;
+            try
+            {
+                decimal steps = Math.Round((clamped - spec.Min) / spec.Step, MidpointRounding.AwayFromZero);
+                snapped = spec.Min + steps * spec.Step;
+                while (snapped > spec.Max && steps > 0)
+                {
+                    steps--;
+                    snapped = spec.Min + steps * spec.Step;
+                }
+                if (snapped < spec.Min) snapped = spec.Min;
+            }
+            catch (OverflowException)
+            {
+                decimal rem = (clamped % spec.Step) - (spec.Min % spec.Step);
+                while (rem < 0) rem += spec.Step;
+                while (rem >= spec.Step) rem -= spec.Step;
+                decimal down = clamped - rem;
+                bool canStepUp = rem > 0 && (down <= 0 ? down + spec.Step <= spec.Max : spec.Max - down >= spec.Step);
+                decimal up = canStepUp ? down + spec.Step : down;
+                snapped = canStepUp && (up - clamped) <= (clamped - down) ? up : down;
+                if (snapped < spec.Min) snapped = spec.Min;
+                else if (snapped > spec.Max) snapped = spec.Max;
+            }
+            normalized = Validate(spec, Format(snapped));
+            return true;
+        }
+        catch (Exception e) when (e is InvalidDataException or OverflowException)
+        {
+            return false;
+        }
+    }
 
     internal static decimal ValidateNumber(OptionSpec spec, string value)
     {
@@ -849,12 +1164,17 @@ internal static class Options
 
     public static Dictionary<string, string> Read(string root, string modId) => ReadMap(FileFor(root, modId), modId);
 
-    internal static Dictionary<string, string> ReadMap(string file, string label)
+    internal static Dictionary<string, string> ReadMap(string file, string label) =>
+        ReadMapWithStamp(file, label, out _);
+
+    internal static Dictionary<string, string> ReadMapWithStamp(string file, string label, out FileStamp stamp)
     {
+        stamp = default;
         if (!File.Exists(file)) return [];
         try
         {
             using var input = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            stamp = AtomicFile.ReadStamp(input.SafeFileHandle, input.Length);
             var values = JsonSerializer.Deserialize<Dictionary<string, string>>(input, Storage);
             if (values is null) throw new InvalidDataException(L10n.T("error.options.named-map-required", label));
             foreach (var v in values.Values)
@@ -873,23 +1193,8 @@ internal static class Options
         if (values is null) throw new InvalidDataException(L10n.T("error.options.map-required"));
         foreach (var v in values.Values)
             if (v is null) throw new InvalidDataException(L10n.T("error.options.map-required"));
-        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-        string temp = $"{dest}.{Guid.NewGuid():N}.tmp";
-        var output = File.Open(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        bool moved = false;
-        try
-        {
-            using (output)
-            {
-                JsonSerializer.Serialize(output, values, Storage);
-                output.Flush(flushToDisk: true);
-            }
-            if (File.Exists(dest)) File.Replace(temp, dest, null);
-            else File.Move(temp, dest);
-            moved = true;
-            ModDeckApi.InvalidateCache(dest);
-        }
-        finally { if (!moved) File.Delete(temp); }
+        AtomicFile.WriteStream(dest, output => JsonSerializer.Serialize(output, values, Storage), flushToDisk: true, overwrite: true);
+        ModDeckApi.InvalidateCache(dest);
     }
 }
 
@@ -897,41 +1202,52 @@ internal static class Options
 public static class ModDeckApi
 {
     public const int ApiVersion = 2;
-    public const string Version = "1.2.0";
+    public const string Version = "1.3.0";
 
-    internal static readonly Version ParsedVersion = new(1, 2, 0);
-    private static readonly IReadOnlyDictionary<string, string> EmptyMap = new Dictionary<string, string>(StringComparer.Ordinal);
-    private sealed record CachedOptions(long Ticks, long Length, IReadOnlyDictionary<string, string> Map);
-    private static readonly ConcurrentDictionary<string, CachedOptions> ReadCache = new(StringComparer.OrdinalIgnoreCase);
-    private static volatile string? _root;
-    private static volatile bool _hostLocked;
+    internal static readonly Version ParsedVersion = new(1, 3, 0);
+    private const int MaxReadCacheEntries = 1024;
+    private sealed record HostConfig(string? Root, bool Locked);
+    private static readonly IReadOnlyDictionary<string, string> EmptyMap = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(StringComparer.Ordinal));
+    private static readonly BoundedFileCache<IReadOnlyDictionary<string, string>> ReadCache = new(MaxReadCacheEntries);
+    private static readonly object ConfigGate = new();
+    private static volatile HostConfig _config = new(null, false);
 
-    internal static string? ConfiguredRoot => _root;
+    internal static string? ConfiguredRoot => _config.Root;
 
     /// <summary>Raised after ModDeck commits updated options for a mod. Arguments: (modId, committedValues).</summary>
     public static event Action<string, IReadOnlyDictionary<string, string>>? Changed;
 
-    internal static void InvalidateCache(string filePath) => ReadCache.TryRemove(filePath, out _);
+    internal static void InvalidateCache(string filePath) => ReadCache.Remove(filePath);
 
     internal static void ConfigureHost(string root)
     {
-        _root = Path.GetFullPath(root);
-        _hostLocked = true;
-        ReadCache.Clear();
+        string normalized = Path.GetFullPath(root);
+        lock (ConfigGate)
+        {
+            _config = new HostConfig(normalized, Locked: true);
+            ReadCache.Clear();
+        }
     }
 
     internal static void ConfigureForTests(string? root, bool locked = false)
     {
-        _root = root == null ? null : Path.GetFullPath(root);
-        _hostLocked = locked;
-        ReadCache.Clear();
+        string? normalized = root == null ? null : Path.GetFullPath(root);
+        lock (ConfigGate)
+        {
+            _config = new HostConfig(normalized, locked);
+            ReadCache.Clear();
+        }
     }
 
     public static void Configure(string root)
     {
-        if (_hostLocked) return;
-        _root = Path.GetFullPath(root);
-        ReadCache.Clear();
+        string normalized = Path.GetFullPath(root);
+        lock (ConfigGate)
+        {
+            if (_config.Locked) return;
+            _config = new HostConfig(normalized, Locked: false);
+            ReadCache.Clear();
+        }
     }
 
     private static IReadOnlyDictionary<string, string> ReadCached(string root, string modId)
@@ -940,16 +1256,21 @@ public static class ModDeckApi
         var info = new FileInfo(file);
         if (!info.Exists)
         {
-            ReadCache.TryRemove(file, out _);
+            ReadCache.Remove(file);
             return EmptyMap;
         }
-        long ticks = info.LastWriteTimeUtc.Ticks;
-        long len = info.Length;
-        if (ReadCache.TryGetValue(file, out var cached) && cached.Ticks == ticks && cached.Length == len)
-            return cached.Map;
-        var map = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
-            new Dictionary<string, string>(Options.ReadMap(file, modId), StringComparer.Ordinal));
-        ReadCache[file] = new CachedOptions(ticks, len, map);
+        var fastStamp = new FileStamp(info.LastWriteTimeUtc.Ticks, info.Length);
+        if (ReadCache.TryGet(file, fastStamp, out var cached))
+            return cached;
+        long ver = ReadCache.Version;
+        var raw = Options.ReadMapWithStamp(file, modId, out var stamp);
+        if (stamp == default && raw.Count == 0 && !File.Exists(file))
+        {
+            ReadCache.Remove(file);
+            return EmptyMap;
+        }
+        var map = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(raw, StringComparer.Ordinal));
+        ReadCache.Set(file, stamp, map, expectedVersion: ver);
         return map;
     }
 
@@ -959,7 +1280,7 @@ public static class ModDeckApi
     public static bool TryGet(string modId, string key, out string value)
     {
         value = "";
-        string? root = _root;
+        string? root = _config.Root;
         if (root is null || string.IsNullOrWhiteSpace(modId) || string.IsNullOrWhiteSpace(key)) return false;
         try
         {
@@ -979,7 +1300,7 @@ public static class ModDeckApi
 
     public static IReadOnlyDictionary<string, string> GetAll(string modId)
     {
-        string? root = _root;
+        string? root = _config.Root;
         if (root is null || string.IsNullOrWhiteSpace(modId)) return EmptyMap;
         try { return ReadCached(root, modId); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
@@ -990,14 +1311,15 @@ public static class ModDeckApi
 
     internal static void NotifyChanged(string modId, IReadOnlyDictionary<string, string> values, Action<Exception>? onError = null)
     {
-        if (_root is { } root)
+        if (_config.Root is { } root)
         {
-            try { ReadCache.TryRemove(Options.FileFor(root, modId), out _); }
+            try { ReadCache.Remove(Options.FileFor(root, modId)); }
             catch (ArgumentException) { }
         }
         var handlers = Changed;
         if (handlers is null) return;
-        var snapshot = new Dictionary<string, string>(values, StringComparer.Ordinal);
+        IReadOnlyDictionary<string, string> snapshot = new ReadOnlyDictionary<string, string>(
+            new Dictionary<string, string>(values, StringComparer.Ordinal));
         foreach (var single in handlers.GetInvocationList())
         {
             try { ((Action<string, IReadOnlyDictionary<string, string>>)single)(modId, snapshot); }

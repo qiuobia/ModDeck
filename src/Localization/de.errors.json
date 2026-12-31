@@ -109,7 +109,6 @@
   "log.entry.missingMenuEntry": "Mod-Schaltfläche auf {0} nicht gefunden.",
   "log.entry.preloadHookFailed": "Vorladen beim Start konnte nicht geplant werden; wird beim Öffnen geladen. {0}",
   "log.entry.keepYamlMetadata": "Ursprüngliche YAML-Gameplay-Metadaten werden beibehalten. {0}",
-  "log.entry.keepStockMultiplayer": "Originale Multiplayer-Kompatibilitätsprüfung wird beibehalten. {0}",
   "log.entry.openFailed": "Mod-Verwaltung konnte nicht geöffnet werden; Wechsel zur Original-Oberfläche. {0}",
   "log.dialog.loadFailed": "Mod-Liste konnte nicht gelesen werden. {0}",
   "log.dialog.firstOpenFailed": "Hinweis beim ersten Öffnen konnte nicht angezeigt werden. {0}",
@@ -134,5 +133,11 @@
   "error.options.invalid-when-mode": "whenMode muss \"disable\" oder \"hide\" sein.",
   "error.options.when-self-reference": "Die when-Bedingung der Option „{0}“ darf nicht auf sich selbst verweisen.",
   "log.rules.newerModDeckRequired": "Mod {0} erfordert ModDeck {1} oder neuer (aktuell: {2}); unterstützte Regeln werden dennoch angewendet.",
-  "error.options.invalid-input-mode": "inputMode muss \"auto\", \"inline\" oder \"dialog\" sein."
+  "error.options.invalid-input-mode": "inputMode muss \"auto\", \"inline\" oder \"dialog\" sein.",
+  "error.options.invalid-sync": "sync muss ein Wahrheitswert (Boolean) sein.",
+  "error.import.archive-too-large": "Das Archiv überschreitet die maximal zulässige Größe oder Dateianzahl.",
+  "error.options.when-cycle": "Die when-Bedingung der Option „{0}“ erzeugt eine zyklische Abhängigkeit.",
+  "log.rules.missingActions": "Deklarative Regeldatei „{1}“ für {0} enthält keinen Actions-Block; übersprungen.",
+  "error.import.target-in-use": "„{0}“ kann nicht ersetzt werden, da Dateien in Verwendung sind. Schließe alle Programme, die den Ordner nutzen, oder starte das Spiel neu und versuche es erneut.",
+  "error.import.duplicate-entry": "Das Archiv enthält doppelte Dateipfade, die auf Dateisystemen ohne Groß-/Kleinschreibung in Konflikt stehen. Die bestehende Mod wurde nicht ersetzt."
 }

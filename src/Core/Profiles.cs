@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -22,8 +21,11 @@ internal sealed class ProfileStore(string root)
     private static readonly JsonSerializerOptions Strings = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly SearchValues<char> InvalidNameChars = SearchValues.Create("<>:\"/\\|?*");
     private static readonly SearchValues<char> ReservedSuffixDigits = SearchValues.Create("123456789¹²³");
-    private sealed record CachedProfileFile(long Ticks, long Length, Profile Profile);
-    private static readonly ConcurrentDictionary<string, CachedProfileFile> ParseCache = new(StringComparer.OrdinalIgnoreCase);
+    private const int MaxParseCacheEntries = 1024;
+    private const int MaxTrashToKeep = 30;
+    private static readonly BoundedFileCache<Profile> ParseCache = new(MaxParseCacheEntries);
+
+    internal static void InvalidateCache(string path) => ParseCache.Remove(path);
 
     private static bool HasControl(string s)
     {
@@ -58,35 +60,36 @@ internal sealed class ProfileStore(string root)
                     CheckLink(path);
                     var info = new FileInfo(path);
                     if (info.Length > MaxBytes) throw new InvalidDataException(L10n.T("error.profile.size-limit"));
-                    long ticks = info.LastWriteTimeUtc.Ticks;
-                    long length = info.Length;
+                    var fastStamp = new FileStamp(info.LastWriteTimeUtc.Ticks, info.Length);
                     Profile profile;
-                    if (ParseCache.TryGetValue(path, out var cached) && cached.Ticks == ticks && cached.Length == length)
+                    if (ParseCache.TryGet(path, fastStamp, out var cached))
                     {
-                        profile = CloneProfile(cached.Profile);
+                        profile = CloneProfile(cached);
                     }
                     else
                     {
+                        long ver = ParseCache.Version;
                         using var file = File.OpenRead(path);
                         if (file.Length > MaxBytes) throw new InvalidDataException(L10n.T("error.profile.size-limit"));
                         byte[] bytes = new byte[file.Length];
                         file.ReadExactly(bytes);
+                        DateTime modifiedUtc = File.GetLastWriteTimeUtc(file.SafeFileHandle);
                         string yaml = Utf8.GetString(bytes);
                         profile = Parse(yaml.StartsWith('\uFEFF') ? yaml[1..] : yaml) with
                         {
-                            ModifiedUtc = File.GetLastWriteTimeUtc(file.SafeFileHandle)
+                            ModifiedUtc = modifiedUtc
                         };
                         Validate(profile, verifyUtf8: false);
                         if (!Names.Equals(profile.Name, Path.GetFileNameWithoutExtension(path)))
                             throw new InvalidDataException(L10n.T("error.profile.name-file-mismatch"));
-                        ParseCache[path] = new CachedProfileFile(profile.ModifiedUtc.Ticks, bytes.Length, CloneProfile(profile));
+                        ParseCache.Set(path, new FileStamp(modifiedUtc.Ticks, bytes.Length), CloneProfile(profile), expectedVersion: ver);
                     }
                     if (!names.Add(profile.Name)) throw new InvalidDataException(L10n.T("error.profile.duplicate-name"));
                     profiles.Add(profile);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
                 {
-                    ParseCache.TryRemove(path, out _);
+                    ParseCache.Remove(path);
                     errors.Add($"{Path.GetFileName(path)}: {ex.Message}");
                 }
             }
@@ -115,17 +118,8 @@ internal sealed class ProfileStore(string root)
         }
 
         // Publish only complete documents, even if another save races this one.
-        string temp = Path.Combine(Folder, Guid.NewGuid().ToString("N") + ".tmp");
-        var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        bool moved = false;
-        try
-        {
-            using (file) file.Write(data);
-            File.Move(temp, path, overwrite);
-            moved = true;
-            ParseCache.TryRemove(path, out _);
-        }
-        finally { if (!moved) File.Delete(temp); }
+        AtomicFile.WriteBytes(path, data, flushToDisk: true, overwrite: overwrite);
+        ParseCache.Remove(path);
     }
 
     public void Delete(string name)
@@ -137,10 +131,61 @@ internal sealed class ProfileStore(string root)
         string trash = Path.Combine(Folder, "Trash");
         Directory.CreateDirectory(trash);
         CheckLink(trash);
-        string archive = Path.Combine(trash, $"{DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}-{Guid.NewGuid():N}");
+        string archive = Path.Combine(trash, $"{DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture)}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(archive);
-        File.Move(path, Path.Combine(archive, Path.GetFileName(path)));
-        ParseCache.TryRemove(path, out _);
+        try
+        {
+            File.Move(path, Path.Combine(archive, Path.GetFileName(path)));
+        }
+        catch
+        {
+            try { Directory.Delete(archive, recursive: false); }
+            catch { }
+            throw;
+        }
+        ParseCache.Remove(path);
+        PruneTrash(trash);
+    }
+
+    private static void PruneTrash(string trashRoot)
+    {
+        try
+        {
+            if (!Directory.Exists(trashRoot)) return;
+            var dirs = Directory.GetDirectories(trashRoot);
+            if (dirs.Length <= MaxTrashToKeep) return;
+            Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < dirs.Length - MaxTrashToKeep; i++)
+            {
+                try { Directory.Delete(dirs[i], recursive: true); }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    internal static string FormatText(Profile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        Validate(profile);
+        string text = Format(profile);
+        if (Utf8.GetByteCount(text) > MaxBytes) throw new InvalidDataException(L10n.T("error.profile.size-limit"));
+        return text;
+    }
+
+    internal static Profile ParseText(string yaml)
+    {
+        if (string.IsNullOrWhiteSpace(yaml)) throw new InvalidDataException(L10n.T("error.profile.missing-fields"));
+        int byteCount;
+        try { byteCount = Utf8.GetByteCount(yaml); }
+        catch (EncoderFallbackException e)
+        {
+            throw new InvalidDataException(L10n.T("error.profile.parse-invalid-string", 1), e);
+        }
+        if (byteCount > MaxBytes) throw new InvalidDataException(L10n.T("error.profile.size-limit"));
+        var profile = Parse(yaml.StartsWith('\uFEFF') ? yaml[1..] : yaml);
+        Validate(profile, verifyUtf8: false);
+        return profile;
     }
 
     private static void CheckLink(string path)
@@ -173,6 +218,8 @@ internal sealed class ProfileStore(string root)
         if (verifyUtf8) Utf8.GetByteCount(name);
     }
 
+    internal static void ValidateProfile(Profile profile) => Validate(profile);
+
     private static void Validate(Profile profile, bool verifyUtf8 = true)
     {
         ValidateName(profile.Name, verifyUtf8);
@@ -186,8 +233,11 @@ internal sealed class ProfileStore(string root)
         }
         if (profile.Sources != null)
             foreach (var (id, source) in profile.Sources)
+            {
                 if (!ids.Contains(id) || string.IsNullOrWhiteSpace(source) || HasControl(source))
                     throw new InvalidDataException(L10n.T("error.profile.invalid-source"));
+                if (verifyUtf8) Utf8.GetByteCount(source);
+            }
         if (profile.Workshop != null)
             foreach (var (id, workshopId) in profile.Workshop)
                 if (!ids.Contains(id) || !ulong.TryParse(workshopId, NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsed) || parsed == 0)
@@ -280,7 +330,8 @@ internal sealed class ProfileStore(string root)
         else current = Next();
 
         Dictionary<string, string>? sources = null;
-        if (current == "sources:")
+        if (current == "sources: {}") current = Next();
+        else if (current == "sources:")
         {
             sources = new(StringComparer.Ordinal);
             current = Next();
@@ -292,7 +343,8 @@ internal sealed class ProfileStore(string root)
             } while (current.StartsWith("  ", StringComparison.Ordinal));
         }
         Dictionary<string, string>? workshop = null;
-        if (current == "workshop:")
+        if (current == "workshop: {}") current = Next();
+        else if (current == "workshop:")
         {
             workshop = new(StringComparer.Ordinal);
             current = Next();
@@ -334,10 +386,10 @@ internal sealed class ProfileStore(string root)
             {
                 line++;
                 int end = text.Length;
-                while (end > 0 && text[end - 1] == ' ') end--;
+                while (end > 0 && text[end - 1] is ' ' or '\t') end--;
                 if (end == 0) continue;
                 int start = 0;
-                while (start < end && text[start] == ' ') start++;
+                while (start < end && text[start] is ' ' or '\t') start++;
                 if (start < end && text[start] == '#') continue;
                 return end == text.Length ? text : text[..end];
             }
